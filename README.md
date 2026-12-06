@@ -52,19 +52,3 @@ Click the link below to download the app directly onto your Windows PC (no Node.
 
 > Automating or spoofing Discord Quest progress may violate Discord's Terms of Service. Use at your own discretion and risk.
 
----
-
-## For Developers: Building from Source
-
-### Prerequisites
-- **Node.js** (v22+ recommended) and **npm**
-
-### Build Steps
-```bash
-git clone https://github.com/thenudasahas2008/DiscordAllQuestCompleter.git
-cd DiscordAllQuestCompleter
-npm install
-npm run build
-```
-
-This installs `ws` (`^8.18.0`) and packages `index.js` using `@yao-pkg/pkg` (`node22-win-x64`) into `DiscordQuestCompleter.exe`.
