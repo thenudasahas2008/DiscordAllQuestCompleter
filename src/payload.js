@@ -1015,6 +1015,8 @@
 			return "ALREADY_RUNNING";
 		}
 
+		stopActivityWatcher(false);
+
 		const scanRes = await state.scan();
 		if (!scanRes.ready) {
 			return "NOT_READY";
@@ -1160,11 +1162,13 @@
 						log("WATCH", "Auto-completing video quest: " + info.questName + " (" + secondsNeeded + "s)");
 
 						while (!state.stopFlag && !state.skipFlag) {
+							if (secondsDone >= secondsNeeded) break;
 							const maxAllowed = Math.floor((Date.now() - enrolledAt) / 1000) + maxFuture;
 							const diff = maxAllowed - secondsDone;
-							const timestamp = secondsDone + speed;
 
-							if (diff >= speed) {
+							const step = Math.min(speed, Math.max(1, secondsNeeded - secondsDone));
+							if (diff >= step) {
+								const timestamp = Math.min(secondsNeeded, secondsDone + step);
 								try {
 									const res = await api.post({
 										url: "/quests/" + quest.id + "/video-progress",
@@ -1184,7 +1188,7 @@
 										secondsNeeded,
 										state: completed ? "completed" : "running"
 									});
-									if (completed) break;
+									if (completed || secondsDone >= secondsNeeded) break;
 								} catch (e) {
 									if (e?.status === 429) {
 										const waitSec = Number(e?.body?.retry_after || 5);
@@ -1197,7 +1201,6 @@
 								}
 							}
 
-							if (timestamp >= secondsNeeded) break;
 							await sleep(1000);
 						}
 
@@ -1208,13 +1211,14 @@
 							if (waitNeeded > 0 && waitNeeded < 15000) {
 								await sleep(waitNeeded + 300);
 							}
-							if (!state.stopFlag) {
+							if (!state.stopFlag && !state.skipFlag) {
 								try {
 									const finalRes = await api.post({
 										url: "/quests/" + quest.id + "/video-progress",
 										body: { timestamp: secondsNeeded }
 									});
-									completed = (finalRes.body?.completed_at ?? finalRes.body?.user_status?.completed_at) != null || true;
+									const finalVal = finalRes.body?.progress?.[taskName]?.value ?? finalRes.body?.user_status?.progress?.[taskName]?.value ?? 0;
+									completed = (finalRes.body?.completed_at ?? finalRes.body?.user_status?.completed_at) != null || finalVal >= secondsNeeded;
 								} catch (e) {
 									log("ERROR", "Final video tick failed for " + info.questName + ": " + (e?.message ?? e));
 								}
@@ -1297,15 +1301,16 @@
 										?? QuestsStore?.getQuest?.(quest.id)?.userStatus?.progress?.PLAY_ON_DESKTOP?.value
 										?? 0;
 									const progress = Math.floor(Number(rawVal) || 0);
+									const isDone = data?.userStatus?.completedAt != null || progress >= secondsNeeded;
 									ticker.sync(progress);
 									log("GAME", info.questName + ": " + progress + "s / " + secondsNeeded + "s");
 									emit("QUEST_PROGRESS", {
 										questId: quest.id,
-										secondsDone: Math.min(secondsNeeded, progress),
+										secondsDone: Math.min(secondsNeeded, isDone ? secondsNeeded : progress),
 										secondsNeeded,
-										state: progress >= secondsNeeded ? "completed" : "running"
+										state: isDone ? "completed" : "running"
 									});
-									if (progress >= secondsNeeded) {
+									if (isDone) {
 										questFinished = true;
 										log("DONE", "Completed: " + info.questName);
 										emit("QUEST_DONE", { questId: quest.id, secondsDone: secondsNeeded, secondsNeeded });
@@ -1355,15 +1360,16 @@
 									?? QuestsStore?.getQuest?.(quest.id)?.userStatus?.progress?.STREAM_ON_DESKTOP?.value
 									?? 0;
 								const progress = Math.floor(Number(rawVal) || 0);
+								const isDone = data?.userStatus?.completedAt != null || progress >= secondsNeeded;
 								ticker.sync(progress);
 								log("STREAM", info.questName + ": " + progress + "s / " + secondsNeeded + "s");
 								emit("QUEST_PROGRESS", {
 									questId: quest.id,
-									secondsDone: Math.min(secondsNeeded, progress),
+									secondsDone: Math.min(secondsNeeded, isDone ? secondsNeeded : progress),
 									secondsNeeded,
-									state: progress >= secondsNeeded ? "completed" : "running"
+									state: isDone ? "completed" : "running"
 								});
-								if (progress >= secondsNeeded) {
+								if (isDone) {
 									questFinished = true;
 									log("DONE", "Completed: " + info.questName);
 									emit("QUEST_DONE", { questId: quest.id, secondsDone: secondsNeeded, secondsNeeded });
@@ -1399,15 +1405,16 @@
 								});
 								const rawAct = res.body?.progress?.PLAY_ACTIVITY?.value ?? res.body?.user_status?.progress?.PLAY_ACTIVITY?.value ?? 0;
 								const progress = Math.floor(Number(rawAct) || 0);
+								const isDone = (res.body?.completed_at ?? res.body?.user_status?.completed_at) != null || progress >= secondsNeeded;
 								ticker.sync(progress);
 								log("ACTIVITY", info.questName + ": " + progress + "s / " + secondsNeeded + "s");
 								emit("QUEST_PROGRESS", {
 									questId: quest.id,
-									secondsDone: Math.min(secondsNeeded, progress),
+									secondsDone: Math.min(secondsNeeded, isDone ? secondsNeeded : progress),
 									secondsNeeded,
-									state: progress >= secondsNeeded ? "completed" : "running"
+									state: isDone ? "completed" : "running"
 								});
-								if (progress >= secondsNeeded) {
+								if (isDone) {
 									const termBody = { stream_key: streamKey, terminal: true };
 									if (applicationId) termBody.application_id = applicationId;
 									await api.post({

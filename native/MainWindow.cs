@@ -52,7 +52,7 @@ namespace DiscordQuestStudio
 
 	public class StudioWindow : Window
 	{
-		private const string AppVersion = "3.10.0";
+		private const string AppVersion = "3.10.1";
 		private const string GitHubLatestReleaseApi = "https://api.github.com/repos/thenudasahas2008/DiscordAllQuestCompleter/releases/latest";
 		private const string GitHubReleasesPageUrl = "https://github.com/thenudasahas2008/DiscordAllQuestCompleter/releases/latest";
 		private static readonly HttpClient UpdateHttp = CreateUpdateHttpClient();
@@ -137,6 +137,7 @@ namespace DiscordQuestStudio
 		public StudioWindow(bool isSmokeTest)
 		{
 			_payloadScript = LoadEmbeddedPayload();
+			LoadSettings();
 
 			Title = "Discord Quest Studio";
 			Width = 940;
@@ -558,6 +559,8 @@ namespace DiscordQuestStudio
 			var heroRight = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
 			_heroCountdown = new TextBlock { Text = "00s left", FontSize = 16, FontWeight = FontWeights.Bold, Foreground = new SolidColorBrush(AccentCyan), Margin = new Thickness(0, 0, 12, 0), VerticalAlignment = VerticalAlignment.Center };
 			var btnSkip = MakeButton("Skip", BgCard, TextPrimary, double.NaN, 28);
+			btnSkip.SetResourceReference(Control.BackgroundProperty, "BrushBgCard");
+			btnSkip.SetResourceReference(Control.BorderBrushProperty, "BrushBorder");
 			btnSkip.Margin = new Thickness(0, 0, 6, 0);
 			btnSkip.Click += async (s, e) => await SkipCurrentQuestAsync();
 			var btnHeroStop = MakeButton("Stop", Color.FromArgb(40, 239, 68, 68), Color.FromRgb(252, 165, 165), double.NaN, 28);
@@ -848,10 +851,10 @@ namespace DiscordQuestStudio
 			stack.Children.Add(new TextBlock { Text = "Automation & Claim Behavior", FontSize = 14.5, FontWeight = FontWeights.Bold, Margin = new Thickness(0, 0, 0, 4) });
 			stack.Children.Add(new TextBlock { Text = "Changes apply immediately to future quest runs.", FontSize = 12, Foreground = new SolidColorBrush(TextMuted), Margin = new Thickness(0, 0, 0, 12) });
 
-			stack.Children.Add(MakeSettingRow("Auto-Start on Launch", "Begin completing eligible quests as soon as Discord connects.", _options.AutoStart, v => _options.AutoStart = v));
-			stack.Children.Add(MakeSettingRow("Auto-Enroll Unaccepted Quests", "Accept eligible quests automatically before tracking progress.", _options.AutoEnroll, v => _options.AutoEnroll = v));
-			stack.Children.Add(MakeSettingRow("Auto-Claim Completed Rewards", "Automatically claim rewards as soon as quests finish (only opens Discord if manual verification is needed).", _options.AutoClaim, v => _options.AutoClaim = v));
-			stack.Children.Add(MakeSettingRow("Launch Activity Quests (1-by-1)", "After auto-completable quests finish, launch Launch Quest activities (e.g. Dune) in Discord 1-by-1 and claim on completion.", _options.AutoLaunchActivities, v => _options.AutoLaunchActivities = v));
+			stack.Children.Add(MakeSettingRow("Auto-Start on Launch", "Begin completing eligible quests as soon as Discord connects.", _options.AutoStart, v => { _options.AutoStart = v; SaveSettings(); }));
+			stack.Children.Add(MakeSettingRow("Auto-Enroll Unaccepted Quests", "Accept eligible quests automatically before tracking progress.", _options.AutoEnroll, v => { _options.AutoEnroll = v; SaveSettings(); }));
+			stack.Children.Add(MakeSettingRow("Auto-Claim Completed Rewards", "Automatically claim rewards as soon as quests finish (only opens Discord if manual verification is needed).", _options.AutoClaim, v => { _options.AutoClaim = v; SaveSettings(); }));
+			stack.Children.Add(MakeSettingRow("Launch Activity Quests (1-by-1)", "After auto-completable quests finish, launch Launch Quest activities (e.g. Dune) in Discord 1-by-1 and claim on completion.", _options.AutoLaunchActivities, v => { _options.AutoLaunchActivities = v; SaveSettings(); }));
 			stack.Children.Add(MakeTaskToggle("Video Watch Quests (WATCH_VIDEO)", "WATCH_VIDEO"));
 			stack.Children.Add(MakeTaskToggle("Mobile Video Quests (WATCH_VIDEO_ON_MOBILE)", "WATCH_VIDEO_ON_MOBILE"));
 			stack.Children.Add(MakeTaskToggle("Play on Desktop Quests (PLAY_ON_DESKTOP)", "PLAY_ON_DESKTOP"));
@@ -951,7 +954,8 @@ namespace DiscordQuestStudio
 
 		private void ApplyTheme(int index)
 		{
-			_themeIndex = index;
+			_themeIndex = Math.Max(0, Math.Min(Themes.Length - 1, index));
+			SaveSettings();
 			UpdateThemeResources();
 			Background = new SolidColorBrush(BgRoot);
 			if (_logoBorder != null)
@@ -989,6 +993,8 @@ namespace DiscordQuestStudio
 			var bar = new Grid { Margin = new Thickness(0, 0, 0, 10) };
 			bar.Children.Add(new TextBlock { Text = "Real-time diagnostic and quest runner events", FontSize = 12, Foreground = new SolidColorBrush(TextMuted), VerticalAlignment = VerticalAlignment.Center });
 			var btnClear = MakeButton("Clear Console", BgCard, TextPrimary, double.NaN, 28);
+			btnClear.SetResourceReference(Control.BackgroundProperty, "BrushBgCard");
+			btnClear.SetResourceReference(Control.BorderBrushProperty, "BrushBorder");
 			btnClear.HorizontalAlignment = HorizontalAlignment.Right;
 			btnClear.Click += (s, e) =>
 			{
@@ -1319,7 +1325,69 @@ namespace DiscordQuestStudio
 			{
 				if (enabled && !_options.EnabledTasks.Contains(taskName)) _options.EnabledTasks.Add(taskName);
 				else if (!enabled) _options.EnabledTasks.Remove(taskName);
+				SaveSettings();
 			});
+		}
+
+		private static string GetSettingsFilePath()
+		{
+			string dir = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DiscordQuestStudio");
+			return System.IO.Path.Combine(dir, "settings.json");
+		}
+
+		private void LoadSettings()
+		{
+			try
+			{
+				string path = GetSettingsFilePath();
+				if (!File.Exists(path)) return;
+				var dict = _json.Deserialize<Dictionary<string, object>>(File.ReadAllText(path, Encoding.UTF8));
+				if (dict == null) return;
+
+				if (dict.ContainsKey("themeIndex"))
+				{
+					int idx = GetInt(dict, "themeIndex");
+					if (idx >= 0 && idx < Themes.Length) _themeIndex = idx;
+				}
+				if (dict.ContainsKey("autoStart")) _options.AutoStart = GetBool(dict, "autoStart");
+				if (dict.ContainsKey("autoEnroll")) _options.AutoEnroll = GetBool(dict, "autoEnroll");
+				if (dict.ContainsKey("autoClaim")) _options.AutoClaim = GetBool(dict, "autoClaim");
+				if (dict.ContainsKey("autoLaunchActivities")) _options.AutoLaunchActivities = GetBool(dict, "autoLaunchActivities");
+
+				object tasksObj;
+				if (dict.TryGetValue("enabledTasks", out tasksObj) && tasksObj is IEnumerable && !(tasksObj is string))
+				{
+					var loaded = new List<string>();
+					foreach (var t in (IEnumerable)tasksObj)
+					{
+						var ts = t as string;
+						if (!string.IsNullOrEmpty(ts) && !loaded.Contains(ts)) loaded.Add(ts);
+					}
+					if (loaded.Count > 0) _options.EnabledTasks = loaded;
+				}
+			}
+			catch { }
+		}
+
+		private void SaveSettings()
+		{
+			try
+			{
+				string path = GetSettingsFilePath();
+				string dir = System.IO.Path.GetDirectoryName(path);
+				if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir)) Directory.CreateDirectory(dir);
+				var payload = new Dictionary<string, object>
+				{
+					{ "themeIndex", _themeIndex },
+					{ "autoStart", _options.AutoStart },
+					{ "autoEnroll", _options.AutoEnroll },
+					{ "autoClaim", _options.AutoClaim },
+					{ "autoLaunchActivities", _options.AutoLaunchActivities },
+					{ "enabledTasks", _options.EnabledTasks.ToArray() }
+				};
+				File.WriteAllText(path, _json.Serialize(payload), Encoding.UTF8);
+			}
+			catch { }
 		}
 
 		private void SwitchView(string key)
@@ -1382,6 +1450,9 @@ namespace DiscordQuestStudio
 					{
 						SetConnectionState("error", "Discord closed or disconnected. Click ↻ to reconnect.");
 						_isRunning = false;
+						_activeQuestId = null;
+						_watchingActivityId = null;
+						UpdateHeroBanner();
 						UpdateRunnerButtons();
 						AppendLog("DISCONNECTED", "Discord window closed.");
 					}));
@@ -1398,7 +1469,10 @@ namespace DiscordQuestStudio
 			{
 				_cdp.Dispose();
 				_isRunning = false;
+				_activeQuestId = null;
+				_watchingActivityId = null;
 				_autoStartAttempted = false;
+				UpdateHeroBanner();
 				_toastBanner.Visibility = Visibility.Collapsed;
 				SetConnectionState("connecting", "Preparing Discord debug bridge...");
 				UpdateRunnerButtons();
@@ -2110,7 +2184,7 @@ namespace DiscordQuestStudio
 				v.StatusFootText.Text = "Complete task in Discord to claim";
 				v.StatusFootText.Foreground = new SolidColorBrush(Color.FromRgb(216, 180, 254));
 			}
-			else if (q.State == "interactive" && !q.Expired)
+			else if (q.State == "interactive" && !q.Expired && !_isRunning)
 			{
 				v.ActionBtn.Content = "Launch Quest";
 				v.ActionBtn.Background = new SolidColorBrush(AccentPurple);

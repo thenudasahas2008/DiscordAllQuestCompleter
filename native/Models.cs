@@ -36,7 +36,7 @@ namespace DiscordQuestStudio
 
 		public RunnerOptions()
 		{
-			AutoStart = true;
+			AutoStart = false;
 			AutoEnroll = true;
 			AutoClaim = true;
 			AutoLaunchActivities = true;
