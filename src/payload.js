@@ -392,9 +392,55 @@
 		cleanups: [],
 		mods: null,
 		moduleStatus: null,
-		moduleCount: 0
+		moduleCount: 0,
+		lastAppPing: Date.now(),
+		watchdogTimer: null,
+		subscribedClaimSync: false
 	};
 	window.__QSTUDIO__ = state;
+	window.__QSTUDIO_ORIG__ = window.__QSTUDIO_ORIG__ || {};
+
+	function ensureOriginalsSaved(mods) {
+		const orig = window.__QSTUDIO_ORIG__;
+		if (mods?.RunningGameStore && !orig.getRunningGames) {
+			orig.getRunningGames = mods.RunningGameStore.getRunningGames;
+			orig.getGameForPID = mods.RunningGameStore.getGameForPID;
+		}
+		if (mods?.ApplicationStreamingStore && !orig.getStreamerActiveStreamMetadata) {
+			orig.getStreamerActiveStreamMetadata = mods.ApplicationStreamingStore.getStreamerActiveStreamMetadata;
+		}
+	}
+
+	function restoreOriginalStores() {
+		const orig = window.__QSTUDIO_ORIG__;
+		const mods = state.mods;
+		if (mods?.RunningGameStore && orig.getRunningGames) {
+			try {
+				mods.RunningGameStore.getRunningGames = orig.getRunningGames;
+				if (orig.getGameForPID) mods.RunningGameStore.getGameForPID = orig.getGameForPID;
+				const currentReal = orig.getRunningGames.call(mods.RunningGameStore) || [];
+				if (state.activeFakeGame && mods.FluxDispatcher) {
+					mods.FluxDispatcher.dispatch({
+						type: "RUNNING_GAMES_CHANGE",
+						removed: [state.activeFakeGame],
+						added: [],
+						games: currentReal
+					});
+				}
+			} catch (_) {}
+			state.activeFakeGame = null;
+		}
+		if (mods?.ApplicationStreamingStore && orig.getStreamerActiveStreamMetadata) {
+			try {
+				mods.ApplicationStreamingStore.getStreamerActiveStreamMetadata = orig.getStreamerActiveStreamMetadata;
+			} catch (_) {}
+		}
+	}
+
+	state.ping = () => {
+		state.lastAppPing = Date.now();
+		return true;
+	};
 
 	const sleep = (ms) => new Promise(resolve => {
 		let settled = false;
@@ -422,15 +468,19 @@
 		}
 	}
 
-	function startLiveTicker(questId, initialSeconds, secondsNeeded) {
-		let current = Math.max(0, Math.floor(initialSeconds || 0));
+	function startLiveTicker(questId, initialSeconds, secondsNeeded, waitForHeartbeat = false) {
+		let confirmedSeconds = Math.max(0, Math.floor(initialSeconds || 0));
+		let current = confirmedSeconds;
+		let confirmed = !waitForHeartbeat;
 		const maxCap = Math.max(0, secondsNeeded - 1);
 		const interval = setInterval(() => {
 			if (state.stopFlag || state.skipFlag || state.activeQuestId !== questId) {
 				clearInterval(interval);
 				return;
 			}
-			if (current < maxCap) {
+			if (!confirmed) return;
+			const driftCap = Math.min(maxCap, confirmedSeconds + 55);
+			if (current < driftCap) {
 				current += 1;
 				emit("QUEST_PROGRESS", {
 					questId,
@@ -446,7 +496,9 @@
 		return {
 			sync: (realSec) => {
 				const floored = Math.min(secondsNeeded, Math.floor(realSec || 0));
+				confirmedSeconds = floored;
 				current = floored;
+				confirmed = true;
 			},
 			stop: stopTicker
 		};
@@ -541,7 +593,7 @@
 		const lastBody = lastErr?.body || {};
 		if (lastErr?.status === 403 || lastBody.code === 10008) {
 			const msg = isOrb
-				? "Discord blocks direct auto-claim for Orbs (" + questName + "). Click 'Claim Reward' inside Discord."
+				? "Completed " + questName + "! Click 'Claim Reward' to claim your Orbs inside Discord."
 				: "Discord requires claiming " + questName + " inside the Discord client. Click 'Claim Reward' to open Discord.";
 			log("CLAIM", msg);
 			emit("TOAST", { level: "warn", text: msg });
@@ -572,6 +624,16 @@
 		const rawQuests = await readRawQuests(state.mods);
 		const quest = rawQuests.find(q => q.id === questId);
 		const info = quest ? normalizeQuest(quest, null) : { questName: questId, claimPlatform: 0 };
+		const rewards = quest?.config?.rewardsConfig?.rewards || [];
+		const isOrb = rewards.some(r => r && r.type === 4);
+
+		if (openOnFail && isOrb) {
+			state.openQuestsInDiscord();
+			emit("TOAST", { level: "success", text: "Opening Discord Quests to claim " + info.questName + "..." });
+			emit("CLAIM_MANUAL_REQUIRED", { questId });
+			return false;
+		}
+
 		const ok = await claimQuestReward(questId, info.questName, info.claimPlatform, false);
 		await state.scan();
 		if (!ok && openOnFail) {
@@ -584,10 +646,16 @@
 	state.stop = () => {
 		state.stopFlag = true;
 		state.skipFlag = false;
+		if (state.watchdogTimer) {
+			clearInterval(state.watchdogTimer);
+			state.watchdogTimer = null;
+		}
 		runAllCleanups();
+		restoreOriginalStores();
 		state.running = false;
 		state.activeQuestId = null;
 		emit("STATE", { running: false, activeQuestId: null });
+		return true;
 	};
 
 	state.skipCurrent = () => {
@@ -607,6 +675,17 @@
 		state.mods = resolved.mods;
 		state.moduleStatus = resolved.status;
 		state.moduleCount = resolved.moduleCount || 0;
+		ensureOriginalsSaved(resolved.mods);
+		if (!state.subscribedClaimSync && resolved.mods?.FluxDispatcher?.subscribe) {
+			state.subscribedClaimSync = true;
+			try {
+				resolved.mods.FluxDispatcher.subscribe("QUESTS_CLAIM_REWARD_SUCCESS", (d) => {
+					if (d?.questId) {
+						emit("QUEST_CLAIMED", { questId: d.questId, claimedAt: new Date().toISOString() });
+					}
+				});
+			} catch (_) {}
+		}
 		emit("MODULE_STATUS", { status: resolved.status, moduleCount: state.moduleCount });
 
 		const rawQuests = await readRawQuests(resolved.mods);
@@ -662,6 +741,19 @@
 		state.running = true;
 		state.stopFlag = false;
 		state.activeQuestId = null;
+		state.lastAppPing = Date.now();
+		if (state.watchdogTimer) clearInterval(state.watchdogTimer);
+		state.watchdogTimer = setInterval(() => {
+			if (!state.running) {
+				clearInterval(state.watchdogTimer);
+				state.watchdogTimer = null;
+				return;
+			}
+			if (Date.now() - state.lastAppPing > 10000) {
+				log("STOPPED", "Quest Studio closed or disconnected; stopping active quest spoof.");
+				state.stop();
+			}
+		}, 2000);
 		emit("STATE", { running: true, activeQuestId: null });
 
 		(async () => {
@@ -845,14 +937,16 @@
 								const res = await api.get({ url: "/applications/public?application_ids=" + applicationId });
 								appData = res.body?.[0] ?? null;
 							}
+							if (state.stopFlag || state.skipFlag) continue;
 							const appName = appData?.name || info.applicationName || info.questName;
 							const exeName = appData?.executables?.find(x => x.os === "win32")?.name?.replace(">", "")
 								?? appName.replace(/[\\/\\\\:*?"<>|]/g, "") + ".exe";
 
-							const ticker = startLiveTicker(quest.id, secondsDone, secondsNeeded);
+							const ticker = startLiveTicker(quest.id, secondsDone, secondsNeeded, true);
 
 							await new Promise((resolve) => {
-								if (state.stopFlag) {
+								if (state.stopFlag || state.skipFlag) {
+									ticker.stop();
 									resolve();
 									return;
 								}
@@ -871,12 +965,13 @@
 									start: Date.now()
 								};
 
-								const realGames = RunningGameStore.getRunningGames();
+								const origRgs = window.__QSTUDIO_ORIG__.getRunningGames || RunningGameStore.getRunningGames;
+								const origForPid = window.__QSTUDIO_ORIG__.getGameForPID || RunningGameStore.getGameForPID;
+								const realGames = origRgs.call(RunningGameStore) || [];
 								const fakeGames = [fakeGame];
-								const realGetRunningGames = RunningGameStore.getRunningGames;
-								const realGetGameForPID = RunningGameStore.getGameForPID;
 								let cleaned = false;
 
+								state.activeFakeGame = fakeGame;
 								RunningGameStore.getRunningGames = () => fakeGames;
 								RunningGameStore.getGameForPID = (p) => fakeGames.find(x => x.pid === p);
 								FluxDispatcher.dispatch({ type: "RUNNING_GAMES_CHANGE", removed: realGames, added: [fakeGame], games: fakeGames });
@@ -885,9 +980,11 @@
 									if (cleaned) return;
 									cleaned = true;
 									ticker.stop();
-									RunningGameStore.getRunningGames = realGetRunningGames;
-									RunningGameStore.getGameForPID = realGetGameForPID;
-									FluxDispatcher.dispatch({ type: "RUNNING_GAMES_CHANGE", removed: [fakeGame], added: [], games: [] });
+									RunningGameStore.getRunningGames = origRgs;
+									RunningGameStore.getGameForPID = origForPid;
+									const currentReal = origRgs.call(RunningGameStore) || [];
+									FluxDispatcher.dispatch({ type: "RUNNING_GAMES_CHANGE", removed: [fakeGame], added: currentReal, games: currentReal });
+									state.activeFakeGame = null;
 									FluxDispatcher.unsubscribe("QUESTS_SEND_HEARTBEAT_SUCCESS", onHeartbeat);
 									resolve();
 								};
@@ -928,15 +1025,16 @@
 						}
 
 					} else if (taskName === "STREAM_ON_DESKTOP" && isApp && ApplicationStreamingStore) {
-						const ticker = startLiveTicker(quest.id, secondsDone, secondsNeeded);
+						const ticker = startLiveTicker(quest.id, secondsDone, secondsNeeded, true);
 
 						await new Promise((resolve) => {
-							if (state.stopFlag) {
+							if (state.stopFlag || state.skipFlag) {
+								ticker.stop();
 								resolve();
 								return;
 							}
 
-							const realFunc = ApplicationStreamingStore.getStreamerActiveStreamMetadata;
+							const origStream = window.__QSTUDIO_ORIG__.getStreamerActiveStreamMetadata || ApplicationStreamingStore.getStreamerActiveStreamMetadata;
 							let cleaned = false;
 							ApplicationStreamingStore.getStreamerActiveStreamMetadata = () => ({ id: applicationId, pid, sourceName: null });
 
@@ -944,7 +1042,7 @@
 								if (cleaned) return;
 								cleaned = true;
 								ticker.stop();
-								ApplicationStreamingStore.getStreamerActiveStreamMetadata = realFunc;
+								ApplicationStreamingStore.getStreamerActiveStreamMetadata = origStream;
 								FluxDispatcher.unsubscribe("QUESTS_SEND_HEARTBEAT_SUCCESS", onHeartbeat);
 								resolve();
 							};
@@ -1037,6 +1135,10 @@
 					}
 				}
 
+				if (state.watchdogTimer) {
+					clearInterval(state.watchdogTimer);
+					state.watchdogTimer = null;
+				}
 				state.running = false;
 				state.activeQuestId = null;
 				if (state.stopFlag) {
@@ -1047,7 +1149,12 @@
 				emit("STATE", { running: false, activeQuestId: null });
 				await state.scan();
 			} catch (fatalErr) {
+				if (state.watchdogTimer) {
+					clearInterval(state.watchdogTimer);
+					state.watchdogTimer = null;
+				}
 				runAllCleanups();
+				restoreOriginalStores();
 				state.running = false;
 				state.activeQuestId = null;
 				log("ERROR", "Quest runner failed: " + (fatalErr?.message ?? fatalErr));

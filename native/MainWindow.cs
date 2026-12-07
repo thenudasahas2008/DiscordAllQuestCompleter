@@ -4,6 +4,8 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Net;
+using System.Net.Http;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -18,6 +20,7 @@ using System.Windows.Media.Effects;
 using System.Windows.Media.Imaging;
 using System.Windows.Shapes;
 using System.Windows.Shell;
+using System.Windows.Threading;
 
 namespace DiscordQuestStudio
 {
@@ -49,7 +52,10 @@ namespace DiscordQuestStudio
 
 	public class StudioWindow : Window
 	{
-		private const string AppVersion = "3.8.0";
+		private const string AppVersion = "3.9.0";
+		private const string GitHubLatestReleaseApi = "https://api.github.com/repos/thenudasahas2008/DiscordAllQuestCompleter/releases/latest";
+		private const string GitHubReleasesPageUrl = "https://github.com/thenudasahas2008/DiscordAllQuestCompleter/releases/latest";
+		private static readonly HttpClient UpdateHttp = CreateUpdateHttpClient();
 		private static readonly Color TextPrimary = Color.FromRgb(241, 245, 255);
 		private static readonly Color TextMuted = Color.FromRgb(138, 150, 178);
 		private static readonly Color AccentGreen = Color.FromRgb(34, 197, 94);
@@ -100,16 +106,21 @@ namespace DiscordQuestStudio
 		private string _searchQuery = "";
 		private string _activeQuestId;
 		private string _currentView = "dashboard";
+		private string _latestReleaseTag;
+		private string _latestDownloadUrl;
+		private string _latestReleaseHtmlUrl = GitHubReleasesPageUrl;
+		private TaskCompletionSource<bool> _stopAckTcs;
+		private DispatcherTimer _pingTimer;
 
 		// UI Elements
 		private TextBlock _connLabel, _connMsg, _channelInfo, _viewTitle;
 		private Border _connBadge, _toastBanner, _heroBanner;
-		private TextBlock _toastText, _heroTitle, _heroMeta, _heroCountdown, _heroQueueEta, _heroPercent;
+		private TextBlock _toastText, _heroTitle, _heroMeta, _heroCountdown, _heroQueueEta, _heroPercent, _updateStatusText;
 		private ProgressBar _heroBar;
 		private Ellipse _connDot;
 		private TextBlock _navEligibleBadge, _navHealthBadge, _navLogBadge;
 		private TextBlock _kpiEligible, _kpiDone, _kpiHealth, _kpiState, _kpiStateSub;
-		private Button _btnStartAll, _btnStopAll, _btnScan, _btnDiagnose;
+		private Button _btnStartAll, _btnStopAll, _btnScan, _btnDiagnose, _btnCheckUpdates, _btnInstallUpdate, _btnOpenRelease;
 		private Border _outerFrame, _sidebarBorder, _topbarBorder, _connCardBorder, _logoBorder;
 		private System.Windows.Shapes.Path _logoCoreMark;
 		private readonly Dictionary<string, Button> _themeButtons = new Dictionary<string, Button>();
@@ -179,6 +190,16 @@ namespace DiscordQuestStudio
 				Loaded += async (s, e) =>
 				{
 					AppendLog("UI", "Discord Quest Studio v" + AppVersion + " ready.");
+					_pingTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(3) };
+					_pingTimer.Tick += async (ps, pe) =>
+					{
+						if (_cdp.IsOpen && _isRunning && !_isShuttingDown)
+						{
+							try { await _cdp.EvaluateAsync("window.__QSTUDIO__ && window.__QSTUDIO__.ping()", false, 99); } catch { }
+						}
+					};
+					_pingTimer.Start();
+					var unusedUpdateCheck = CheckForUpdatesAsync(true);
 					await ConnectDiscordAsync();
 				};
 			}
@@ -836,6 +857,60 @@ namespace DiscordQuestStudio
 
 			panel.Child = stack;
 			outer.Children.Add(panel);
+
+			var updatePanel = new Border
+			{
+				BorderThickness = new Thickness(1),
+				CornerRadius = new CornerRadius(12),
+				Padding = new Thickness(18),
+				Margin = new Thickness(0, 12, 0, 0)
+			};
+			updatePanel.SetResourceReference(Border.BackgroundProperty, "BrushBgPanel");
+			updatePanel.SetResourceReference(Border.BorderBrushProperty, "BrushBorder");
+			var uStack = new StackPanel();
+			uStack.Children.Add(new TextBlock { Text = "App Updates", FontSize = 14.5, FontWeight = FontWeights.Bold, Margin = new Thickness(0, 0, 0, 4) });
+			uStack.Children.Add(new TextBlock { Text = "Current version: v" + AppVersion + " (GitHub: DiscordAllQuestCompleter)", FontSize = 12, Foreground = new SolidColorBrush(TextMuted), Margin = new Thickness(0, 0, 0, 8) });
+
+			_updateStatusText = new TextBlock
+			{
+				Text = "Click 'Check for Updates' to see if a newer release is available.",
+				FontSize = 12,
+				Foreground = new SolidColorBrush(TextMuted),
+				TextWrapping = TextWrapping.Wrap,
+				Margin = new Thickness(0, 0, 0, 12)
+			};
+			uStack.Children.Add(_updateStatusText);
+
+			var uBtnRow = new StackPanel { Orientation = Orientation.Horizontal };
+			_btnCheckUpdates = MakeButton("Check for Updates", BgCard, TextPrimary, double.NaN, 32);
+			_btnCheckUpdates.SetResourceReference(Control.BackgroundProperty, "BrushBgCard");
+			_btnCheckUpdates.SetResourceReference(Control.BorderBrushProperty, "BrushBorder");
+			_btnCheckUpdates.Margin = new Thickness(0, 0, 8, 0);
+			_btnCheckUpdates.Click += async (s, e) => await CheckForUpdatesAsync(false);
+
+			_btnInstallUpdate = MakeButton("Download & Update", AccentBlurple, Colors.White, double.NaN, 32);
+			_btnInstallUpdate.BorderThickness = new Thickness(0);
+			_btnInstallUpdate.Margin = new Thickness(0, 0, 8, 0);
+			_btnInstallUpdate.Visibility = Visibility.Collapsed;
+			_btnInstallUpdate.Click += async (s, e) => await InstallUpdateAsync();
+
+			_btnOpenRelease = MakeButton("Open Release Page", BgCard, TextPrimary, double.NaN, 32);
+			_btnOpenRelease.SetResourceReference(Control.BackgroundProperty, "BrushBgCard");
+			_btnOpenRelease.SetResourceReference(Control.BorderBrushProperty, "BrushBorder");
+			_btnOpenRelease.Visibility = Visibility.Collapsed;
+			_btnOpenRelease.Click += (s, e) =>
+			{
+				try { Process.Start(new ProcessStartInfo { FileName = _latestReleaseHtmlUrl ?? GitHubReleasesPageUrl, UseShellExecute = true }); }
+				catch { }
+			};
+
+			uBtnRow.Children.Add(_btnCheckUpdates);
+			uBtnRow.Children.Add(_btnInstallUpdate);
+			uBtnRow.Children.Add(_btnOpenRelease);
+			uStack.Children.Add(uBtnRow);
+			updatePanel.Child = uStack;
+			outer.Children.Add(updatePanel);
+
 			scroll.Content = outer;
 			UpdateThemeButtons();
 			return scroll;
@@ -1289,6 +1364,10 @@ namespace DiscordQuestStudio
 				{
 					var unusedScan = ScanQuestsAsync();
 				}
+				else if (id == 4 && _stopAckTcs != null)
+				{
+					_stopAckTcs.TrySetResult(true);
+				}
 			};
 
 			_cdp.OnDisconnected += () =>
@@ -1406,9 +1485,22 @@ namespace DiscordQuestStudio
 
 		private async Task StopQuestsAsync()
 		{
-			if (_cdp.IsOpen)
+			if (!_cdp.IsOpen) return;
+			var tcs = new TaskCompletionSource<bool>();
+			_stopAckTcs = tcs;
+			try
 			{
 				await _cdp.EvaluateAsync("window.__QSTUDIO__ ? (window.__QSTUDIO__.stop(), 'STOPPED') : null", false, 4);
+				await Task.WhenAny(tcs.Task, Task.Delay(1800));
+			}
+			catch { }
+			finally
+			{
+				_stopAckTcs = null;
+			}
+			if (!_isShuttingDown && _cdp.IsOpen)
+			{
+				await ScanQuestsAsync();
 			}
 		}
 
@@ -1664,7 +1756,9 @@ namespace DiscordQuestStudio
 
 			_heroBanner.Visibility = Visibility.Visible;
 			int rem = Math.Max(0, active.SecondsNeeded - active.SecondsDone);
-			int pct = active.SecondsNeeded > 0 ? Math.Min(100, (int)Math.Round(100.0 * active.SecondsDone / active.SecondsNeeded)) : 0;
+			int pct = active.SecondsNeeded > 0
+				? (active.SecondsDone >= active.SecondsNeeded ? (string.IsNullOrEmpty(active.CompletedAt) ? 99 : 100) : Math.Min(99, (int)Math.Floor(100.0 * active.SecondsDone / active.SecondsNeeded)))
+				: 0;
 
 			var remainingQuests = _quests.Where(q => string.IsNullOrEmpty(q.CompletedAt) && !q.Expired && q.Supported && _options.EnabledTasks.Contains(q.TaskName)).ToList();
 			int totalQueueRem = remainingQuests.Sum(q => Math.Max(0, q.SecondsNeeded - q.SecondsDone));
@@ -1860,7 +1954,9 @@ namespace DiscordQuestStudio
 			QuestCardVisual v;
 			if (!_questCards.TryGetValue(q.Id, out v)) return;
 
-			int pct = q.SecondsNeeded > 0 ? Math.Min(100, (int)Math.Round(100.0 * q.SecondsDone / q.SecondsNeeded)) : (string.IsNullOrEmpty(q.CompletedAt) ? 0 : 100);
+			int pct = q.SecondsNeeded > 0
+				? (q.SecondsDone >= q.SecondsNeeded ? (string.IsNullOrEmpty(q.CompletedAt) ? 99 : 100) : Math.Min(99, (int)Math.Floor(100.0 * q.SecondsDone / q.SecondsNeeded)))
+				: (string.IsNullOrEmpty(q.CompletedAt) ? 0 : 100);
 			int rem = Math.Max(0, q.SecondsNeeded - q.SecondsDone);
 
 			v.Bar.Maximum = Math.Max(1, q.SecondsNeeded);
@@ -1954,16 +2050,193 @@ namespace DiscordQuestStudio
 			_logsScroll.ScrollToEnd();
 		}
 
+		private static HttpClient CreateUpdateHttpClient()
+		{
+			try { ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12; } catch { }
+			var client = new HttpClient(new HttpClientHandler { UseProxy = false, AllowAutoRedirect = true })
+			{
+				Timeout = TimeSpan.FromSeconds(15)
+			};
+			client.DefaultRequestHeaders.UserAgent.ParseAdd("DiscordQuestStudio/" + AppVersion);
+			return client;
+		}
+
+		private static Version ParseCleanVersion(string raw)
+		{
+			if (string.IsNullOrWhiteSpace(raw)) return new Version(0, 0, 0);
+			var cleaned = raw.Trim().TrimStart('v', 'V');
+			int dash = cleaned.IndexOf('-');
+			if (dash > 0) cleaned = cleaned.Substring(0, dash);
+			Version v;
+			return Version.TryParse(cleaned, out v) ? v : new Version(0, 0, 0);
+		}
+
+		private async Task CheckForUpdatesAsync(bool silent)
+		{
+			if (!silent && _btnCheckUpdates != null)
+			{
+				_btnCheckUpdates.IsEnabled = false;
+				_updateStatusText.Text = "Checking GitHub for updates...";
+				_updateStatusText.Foreground = new SolidColorBrush(TextMuted);
+			}
+
+			try
+			{
+				string json = await UpdateHttp.GetStringAsync(GitHubLatestReleaseApi);
+				var rel = _json.Deserialize<Dictionary<string, object>>(json);
+				if (rel == null) throw new Exception("Empty response from GitHub.");
+
+				string tag = GetStr(rel, "tag_name") ?? "";
+				string htmlUrl = GetStr(rel, "html_url") ?? GitHubReleasesPageUrl;
+				string exeUrl = null;
+				object assetsObj;
+				if (rel.TryGetValue("assets", out assetsObj) && assetsObj is IEnumerable && !(assetsObj is string))
+				{
+					foreach (var item in (IEnumerable)assetsObj)
+					{
+						var a = item as Dictionary<string, object>;
+						if (a == null) continue;
+						string name = GetStr(a, "name") ?? "";
+						string dl = GetStr(a, "browser_download_url");
+						if (string.Equals(name, "DiscordQuestStudio.exe", StringComparison.OrdinalIgnoreCase))
+						{
+							exeUrl = dl;
+							break;
+						}
+						if (exeUrl == null && name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+						{
+							exeUrl = dl;
+						}
+					}
+				}
+
+				_latestReleaseTag = tag;
+				_latestReleaseHtmlUrl = htmlUrl;
+				_latestDownloadUrl = exeUrl;
+
+				Version currentV = ParseCleanVersion(AppVersion);
+				Version latestV = ParseCleanVersion(tag);
+
+				if (latestV > currentV)
+				{
+					_updateStatusText.Text = "New update available: " + tag + " (you are on v" + AppVersion + ").";
+					_updateStatusText.Foreground = new SolidColorBrush(AccentGreen);
+					_btnInstallUpdate.Visibility = string.IsNullOrEmpty(exeUrl) ? Visibility.Collapsed : Visibility.Visible;
+					_btnOpenRelease.Visibility = Visibility.Visible;
+					ShowToast("success", "Update " + tag + " is available! Open Settings -> App Updates to install.");
+					AppendLog("UPDATE", "New version available on GitHub: " + tag);
+				}
+				else if (!silent)
+				{
+					_updateStatusText.Text = "You are up to date (latest: " + (string.IsNullOrEmpty(tag) ? "v" + AppVersion : tag) + ").";
+					_updateStatusText.Foreground = new SolidColorBrush(AccentCyan);
+					_btnInstallUpdate.Visibility = Visibility.Collapsed;
+					_btnOpenRelease.Visibility = Visibility.Visible;
+				}
+			}
+			catch (Exception ex)
+			{
+				if (!silent)
+				{
+					_updateStatusText.Text = "Could not check updates: " + ex.Message;
+					_updateStatusText.Foreground = new SolidColorBrush(AccentAmber);
+				}
+			}
+			finally
+			{
+				if (_btnCheckUpdates != null) _btnCheckUpdates.IsEnabled = true;
+			}
+		}
+
+		private async Task InstallUpdateAsync()
+		{
+			if (string.IsNullOrEmpty(_latestDownloadUrl)) return;
+			_btnInstallUpdate.IsEnabled = false;
+			_btnCheckUpdates.IsEnabled = false;
+			_updateStatusText.Text = "Downloading " + _latestReleaseTag + "...";
+			_updateStatusText.Foreground = new SolidColorBrush(AccentCyan);
+
+			try
+			{
+				byte[] bytes = await UpdateHttp.GetByteArrayAsync(_latestDownloadUrl);
+				if (bytes == null || bytes.Length < 50000 || bytes[0] != 0x4D || bytes[1] != 0x5A)
+				{
+					throw new Exception("Downloaded file is not a valid Windows executable.");
+				}
+
+				string currentExe = Process.GetCurrentProcess().MainModule.FileName;
+				string currentDir = System.IO.Path.GetDirectoryName(currentExe);
+				string stagedPath = System.IO.Path.Combine(currentDir, "DiscordQuestStudio.exe.new");
+				bool canReplaceInPlace = true;
+				try
+				{
+					File.WriteAllBytes(stagedPath, bytes);
+				}
+				catch
+				{
+					canReplaceInPlace = false;
+				}
+
+				if (canReplaceInPlace)
+				{
+					_updateStatusText.Text = "Applying update and restarting...";
+					if (_pingTimer != null) _pingTimer.Stop();
+					await StopQuestsAsync();
+					_cdp.Dispose();
+
+					string batPath = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "qstudio_update_" + Guid.NewGuid().ToString("N") + ".cmd");
+					string script = "@echo off\r\n"
+						+ "for /L %%i in (1,1,6) do (\r\n"
+						+ "  ping 127.0.0.1 -n 2 > nul\r\n"
+						+ "  move /Y \"" + stagedPath + "\" \"" + currentExe + "\" > nul 2>&1 && goto launch\r\n"
+						+ ")\r\n"
+						+ ":launch\r\n"
+						+ "start \"\" \"" + currentExe + "\"\r\n"
+						+ "del \"%~f0\"\r\n";
+					File.WriteAllText(batPath, script, Encoding.ASCII);
+
+					Process.Start(new ProcessStartInfo
+					{
+						FileName = "cmd.exe",
+						Arguments = "/c \"" + batPath + "\"",
+						WindowStyle = ProcessWindowStyle.Hidden,
+						CreateNoWindow = true,
+						UseShellExecute = false
+					});
+
+					_isShuttingDown = true;
+					Application.Current.Shutdown();
+				}
+				else
+				{
+					string downloadsDir = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads");
+					string dlOut = System.IO.Path.Combine(downloadsDir, "DiscordQuestStudio-" + (_latestReleaseTag ?? "latest") + ".exe");
+					File.WriteAllBytes(dlOut, bytes);
+					_updateStatusText.Text = "Saved update to: " + dlOut;
+					_updateStatusText.Foreground = new SolidColorBrush(AccentGreen);
+					try { Process.Start("explorer.exe", "/select,\"" + dlOut + "\""); } catch { }
+				}
+			}
+			catch (Exception ex)
+			{
+				_updateStatusText.Text = "Update download failed: " + ex.Message;
+				_updateStatusText.Foreground = new SolidColorBrush(AccentRed);
+				_btnInstallUpdate.IsEnabled = true;
+				_btnCheckUpdates.IsEnabled = true;
+			}
+		}
+
 		private async void OnWindowClosing(object sender, System.ComponentModel.CancelEventArgs e)
 		{
 			if (_isShuttingDown) return;
 			_isShuttingDown = true;
+			if (_pingTimer != null) _pingTimer.Stop();
 			if (_cdp.IsOpen)
 			{
 				e.Cancel = true;
 				try
 				{
-					await Task.WhenAny(StopQuestsAsync(), Task.Delay(700));
+					await StopQuestsAsync();
 				}
 				catch { }
 				_cdp.Dispose();
