@@ -1,0 +1,1062 @@
+(() => {
+	const PREFIX = "__QSTUDIO__";
+	const emit = (type, payload = {}) => {
+		try {
+			console.log(PREFIX + JSON.stringify({ type, payload, ts: Date.now() }));
+		} catch (_) {}
+	};
+
+	if (window.__QSTUDIO__ && window.__QSTUDIO__.initialized) {
+		return "ALREADY_INITIALIZED";
+	}
+
+	const SUPPORTED_TASKS = [
+		"WATCH_VIDEO",
+		"WATCH_VIDEO_ON_MOBILE",
+		"PLAY_ON_DESKTOP",
+		"STREAM_ON_DESKTOP",
+		"PLAY_ACTIVITY"
+	];
+
+	function safeProps(obj) {
+		try {
+			const own = Object.keys(obj);
+			const proto = Object.getPrototypeOf(obj);
+			const protoKeys = proto && proto !== Object.prototype ? Object.getOwnPropertyNames(proto) : [];
+			return [...new Set([...own, ...protoKeys])];
+		} catch (_) {
+			return [];
+		}
+	}
+
+	function findExport(modules, fastCheck, sigCheck, fluxNodes) {
+		for (const mod of modules) {
+			try {
+				const fast = fastCheck(mod);
+				if (fast) return { value: fast, mode: "fast" };
+			} catch (_) {}
+		}
+		for (const mod of modules) {
+			const exp = mod && mod.exports;
+			if (!exp || (typeof exp !== "object" && typeof exp !== "function")) continue;
+			try {
+				if (sigCheck(exp)) return { value: exp, mode: "signature" };
+			} catch (_) {}
+			try {
+				for (const key of Object.keys(exp)) {
+					const val = exp[key];
+					if (val && (typeof val === "object" || typeof val === "function")) {
+						try {
+							if (sigCheck(val)) return { value: val, mode: "signature" };
+						} catch (_) {}
+					}
+				}
+			} catch (_) {}
+		}
+		if (Array.isArray(fluxNodes)) {
+			for (const candidate of fluxNodes) {
+				try {
+					if (candidate && sigCheck(candidate)) {
+						return { value: candidate, mode: "flux-graph" };
+					}
+				} catch (_) {}
+			}
+		}
+		return { value: null, mode: "missing" };
+	}
+
+	function collectFluxStores(dispatcher) {
+		const stores = [];
+		try {
+			const nodes = dispatcher?._dependencyGraph?.nodes;
+			if (nodes && typeof nodes === "object") {
+				for (const node of Object.values(nodes)) {
+					if (node?.actionHandler) stores.push(node.actionHandler);
+					if (node?.store) stores.push(node.store);
+				}
+			}
+			const interceptors = dispatcher?._interceptors;
+			if (Array.isArray(interceptors)) {
+				for (const item of interceptors) {
+					if (item && typeof item === "object") stores.push(item);
+				}
+			}
+		} catch (_) {}
+		return stores;
+	}
+
+	function buildFetchApiAdapter(modules) {
+		const tokenMod = findExport(
+			modules,
+			() => null,
+			v => typeof v?.getToken === "function" && typeof v?.setToken === "function",
+			null
+		);
+		if (!tokenMod.value) return null;
+
+		const getToken = () => {
+			try { return tokenMod.value.getToken(); } catch (_) { return null; }
+		};
+
+		const request = async (method, opts) => {
+			const url = opts?.url?.startsWith("http")
+				? opts.url
+				: "https://discord.com/api/v9" + (opts?.url || "");
+			const token = getToken();
+			if (!token) throw new Error("Discord session token unavailable (please log in).");
+			const res = await fetch(url, {
+				method,
+				headers: {
+					"Authorization": token,
+					"Content-Type": "application/json"
+				},
+				body: opts?.body != null ? JSON.stringify(opts.body) : undefined
+			});
+			let body = null;
+			try { body = await res.json(); } catch (_) {}
+			if (!res.ok) {
+				const err = new Error(body?.message || ("HTTP " + res.status));
+				err.status = res.status;
+				err.body = body;
+				throw err;
+			}
+			return { status: res.status, body };
+		};
+
+		return {
+			get: (opts) => request("GET", opts),
+			post: (opts) => request("POST", opts),
+			put: (opts) => request("PUT", opts),
+			patch: (opts) => request("PATCH", opts),
+			del: (opts) => request("DELETE", opts)
+		};
+	}
+
+	function resolveDiscordModules() {
+		if (typeof webpackChunkdiscord_app === "undefined") {
+			return { ready: false, reason: "NO_WEBPACK" };
+		}
+
+		let wpRequire;
+		try {
+			wpRequire = webpackChunkdiscord_app.push([[Symbol()], {}, r => r]);
+			webpackChunkdiscord_app.pop();
+		} catch (_) {
+			return { ready: false, reason: "WEBPACK_PUSH_FAILED" };
+		}
+
+		if (!wpRequire || !wpRequire.c) {
+			return { ready: false, reason: "NO_MODULE_CACHE" };
+		}
+
+		const modules = Object.values(wpRequire.c);
+
+		const dispatcherRes = findExport(
+			modules,
+			m => m?.exports?.h?.__proto__?.flushWaitQueue ? m.exports.h : null,
+			v => typeof v?.flushWaitQueue === "function" && typeof v?.dispatch === "function" && typeof v?.subscribe === "function",
+			null
+		);
+
+		const fluxStores = dispatcherRes.value ? collectFluxStores(dispatcherRes.value) : [];
+
+		const questsRes = findExport(
+			modules,
+			m => m?.exports?.A?.__proto__?.getQuest ? m.exports.A : null,
+			v => typeof v?.getQuest === "function" && (v?.quests != null || safeProps(v).includes("getQuest")),
+			fluxStores
+		);
+		const gameRes = findExport(
+			modules,
+			m => m?.exports?.Ay?.getRunningGames ? m.exports.Ay : null,
+			v => typeof v?.getRunningGames === "function" && typeof v?.getGameForPID === "function",
+			fluxStores
+		);
+		const streamRes = findExport(
+			modules,
+			m => m?.exports?.A?.__proto__?.getStreamerActiveStreamMetadata ? m.exports.A : null,
+			v => typeof v?.getStreamerActiveStreamMetadata === "function",
+			fluxStores
+		);
+		const channelRes = findExport(
+			modules,
+			m => m?.exports?.A?.__proto__?.getAllThreadsForParent ? m.exports.A : null,
+			v => typeof v?.getAllThreadsForParent === "function" && typeof v?.getSortedPrivateChannels === "function",
+			fluxStores
+		);
+		const guildChannelRes = findExport(
+			modules,
+			m => m?.exports?.A?.__proto__?.getSFWDefaultChannel ? m.exports.A : null,
+			v => typeof v?.getSFWDefaultChannel === "function" && typeof v?.getAllGuilds === "function",
+			fluxStores
+		);
+
+		let apiRes = findExport(
+			modules,
+			m => m?.exports?.Bo?.get && m?.exports?.Bo?.post ? m.exports.Bo : null,
+			v => typeof v?.get === "function" &&
+				typeof v?.post === "function" &&
+				typeof v?.put === "function" &&
+				typeof v?.patch === "function" &&
+				typeof v?.del === "function" &&
+				(typeof v?.getAPIBaseURL === "function" || typeof v?.setAwaitOnlineCallback === "function"),
+			null
+		);
+		if (!apiRes.value) {
+			apiRes = findExport(
+				modules,
+				() => null,
+				v => typeof v?.get === "function" &&
+					typeof v?.post === "function" &&
+					typeof v?.put === "function" &&
+					typeof v?.patch === "function" &&
+					typeof v?.del === "function",
+				null
+			);
+		}
+		if (!apiRes.value) {
+			const adapter = buildFetchApiAdapter(modules);
+			if (adapter) {
+				apiRes = { value: adapter, mode: "fetch-adapter" };
+			}
+		}
+
+		let claimRes = { value: null, mode: "missing" };
+		try {
+			const isClaimFn = v => typeof v === "function" && Function.prototype.toString.call(v).includes("QUESTS_CLAIM_REWARD_BEGIN");
+			claimRes = findExport(
+				modules,
+				m => (typeof m?.exports?.UA === "function" && isClaimFn(m.exports.UA)) ? m.exports.UA : null,
+				isClaimFn,
+				null
+			);
+			if (!claimRes.value && wpRequire.m) {
+				for (const id of Object.keys(wpRequire.m)) {
+					try {
+						const src = wpRequire.m[id]?.toString?.() || "";
+						if (!src.includes("QUESTS_CLAIM_REWARD_BEGIN")) continue;
+						const exp = wpRequire(id);
+						if (!exp || (typeof exp !== "object" && typeof exp !== "function")) continue;
+						if (isClaimFn(exp)) {
+							claimRes = { value: exp, mode: "signature" };
+							break;
+						}
+						for (const val of Object.values(exp)) {
+							if (isClaimFn(val)) {
+								claimRes = { value: val, mode: "signature" };
+								break;
+							}
+						}
+						if (claimRes.value) break;
+					} catch (_) {}
+				}
+			}
+		} catch (_) {}
+
+		const status = {
+			QuestsStore: questsRes.mode,
+			api: apiRes.mode,
+			FluxDispatcher: dispatcherRes.mode,
+			RunningGameStore: gameRes.mode,
+			ApplicationStreamingStore: streamRes.mode,
+			ChannelStore: channelRes.mode,
+			GuildChannelStore: guildChannelRes.mode
+		};
+
+		const ready = Boolean((questsRes.value || apiRes.value) && apiRes.value && dispatcherRes.value);
+		return {
+			ready,
+			moduleCount: modules.length,
+			status,
+			mods: {
+				QuestsStore: questsRes.value,
+				api: apiRes.value,
+				FluxDispatcher: dispatcherRes.value,
+				RunningGameStore: gameRes.value,
+				ApplicationStreamingStore: streamRes.value,
+				ChannelStore: channelRes.value,
+				GuildChannelStore: guildChannelRes.value,
+				claimFn: claimRes.value
+			}
+		};
+	}
+
+	function getTaskConfig(quest) {
+		const cfg = quest?.config;
+		if (!cfg) return null;
+		if (cfg.taskConfig?.tasks) return cfg.taskConfig;
+		if (cfg.taskConfigV2?.tasks) return cfg.taskConfigV2;
+		for (const val of Object.values(cfg)) {
+			if (val && typeof val === "object" && val.tasks && typeof val.tasks === "object") {
+				return val;
+			}
+		}
+		return null;
+	}
+
+	function extractRewardName(quest) {
+		try {
+			const msg = quest?.config?.messages;
+			if (msg?.rewardName) return msg.rewardName;
+			const rewards = quest?.config?.rewardsConfig?.rewards;
+			if (Array.isArray(rewards) && rewards.length > 0) {
+				return rewards[0]?.messages?.name || rewards[0]?.name || "Discord Quest Reward";
+			}
+		} catch (_) {}
+		return "Quest Reward";
+	}
+
+	function extractClaimPlatform(quest) {
+		try {
+			const platforms = quest?.config?.rewardsConfig?.platforms;
+			if (Array.isArray(platforms) && platforms.length > 0) {
+				return platforms[0];
+			}
+		} catch (_) {}
+		return 0;
+	}
+
+	function normalizeQuest(quest, activeQuestId) {
+		const taskConfig = getTaskConfig(quest);
+		const tasks = taskConfig?.tasks ?? {};
+		const taskKeys = Object.keys(tasks);
+		const taskName = SUPPORTED_TASKS.find(t => tasks[t] != null) ?? taskKeys[0] ?? "UNKNOWN";
+		const taskData = tasks[taskName] ?? {};
+		const secondsNeeded = Number(taskData.target ?? 0);
+		const userStatus = quest?.userStatus ?? quest?.user_status ?? {};
+		const rawProgress = userStatus?.progress?.[taskName]?.value ?? userStatus?.streamProgressSeconds ?? 0;
+		const secondsDone = Math.min(secondsNeeded || rawProgress, Math.floor(Number(rawProgress) || 0));
+		const completedAt = userStatus?.completedAt ?? userStatus?.completed_at ?? null;
+		const claimedAt = userStatus?.claimedAt ?? userStatus?.claimed_at ?? null;
+		const enrolledAt = userStatus?.enrolledAt ?? userStatus?.enrolled_at ?? null;
+		const expiresAt = quest?.config?.expiresAt ?? quest?.config?.expires_at ?? null;
+		const expired = expiresAt ? new Date(expiresAt).getTime() <= Date.now() : false;
+		const supported = SUPPORTED_TASKS.includes(taskName);
+
+		let state = "ready";
+		if (claimedAt) state = "claimed";
+		else if (completedAt) state = "completed";
+		else if (expired) state = "expired";
+		else if (!supported) state = "unsupported";
+		else if (activeQuestId && quest.id === activeQuestId) state = "running";
+		else if (enrolledAt) state = "enrolled";
+
+		return {
+			id: quest.id,
+			questName: quest?.config?.messages?.questName || quest?.config?.messages?.quest_name || quest?.config?.application?.name || "Unnamed Quest",
+			applicationName: quest?.config?.application?.name || "",
+			applicationId: quest?.config?.application?.id ?? taskData?.applications?.[0]?.id ?? null,
+			rewardName: extractRewardName(quest),
+			claimPlatform: extractClaimPlatform(quest),
+			taskName,
+			supported,
+			secondsNeeded,
+			secondsDone: completedAt ? secondsNeeded : secondsDone,
+			enrolledAt,
+			completedAt,
+			claimedAt,
+			expiresAt,
+			expired,
+			state
+		};
+	}
+
+	async function readRawQuests(mods) {
+		const raw = mods.QuestsStore?.quests;
+		let list = [];
+		if (raw instanceof Map) {
+			list = [...raw.values()];
+		} else if (Array.isArray(raw)) {
+			list = raw;
+		} else if (raw && typeof raw === "object") {
+			list = Object.values(raw);
+		}
+
+		if (list.length === 0 && mods.api) {
+			try {
+				const res = await mods.api.get({ url: "/quests/@me" });
+				if (Array.isArray(res?.body?.quests)) {
+					list = res.body.quests;
+				}
+			} catch (_) {}
+		}
+		return list;
+	}
+
+	const state = {
+		initialized: true,
+		running: false,
+		stopFlag: false,
+		skipFlag: false,
+		activeQuestId: null,
+		cleanups: [],
+		mods: null,
+		moduleStatus: null,
+		moduleCount: 0
+	};
+	window.__QSTUDIO__ = state;
+
+	const sleep = (ms) => new Promise(resolve => {
+		let settled = false;
+		const done = () => {
+			if (!settled) {
+				settled = true;
+				resolve();
+			}
+		};
+		const timer = setTimeout(done, ms);
+		state.cleanups.push(() => {
+			clearTimeout(timer);
+			done();
+		});
+	});
+
+	function log(tag, text) {
+		emit("LOG", { tag, text });
+	}
+
+	function runAllCleanups() {
+		while (state.cleanups.length > 0) {
+			const fn = state.cleanups.pop();
+			try { fn(); } catch (_) {}
+		}
+	}
+
+	function startLiveTicker(questId, initialSeconds, secondsNeeded) {
+		let current = Math.max(0, Math.floor(initialSeconds || 0));
+		const maxCap = Math.max(0, secondsNeeded - 1);
+		const interval = setInterval(() => {
+			if (state.stopFlag || state.skipFlag || state.activeQuestId !== questId) {
+				clearInterval(interval);
+				return;
+			}
+			if (current < maxCap) {
+				current += 1;
+				emit("QUEST_PROGRESS", {
+					questId,
+					secondsDone: current,
+					secondsNeeded,
+					state: "running"
+				});
+			}
+		}, 1000);
+
+		const stopTicker = () => clearInterval(interval);
+		state.cleanups.push(stopTicker);
+		return {
+			sync: (realSec) => {
+				const floored = Math.min(secondsNeeded, Math.floor(realSec || 0));
+				current = floored;
+			},
+			stop: stopTicker
+		};
+	}
+
+	function getClaimFunctionLive() {
+		if (typeof state.mods?.claimFn === "function") return state.mods.claimFn;
+		try {
+			const resolved = resolveDiscordModules();
+			if (resolved?.mods?.claimFn) {
+				if (state.mods) state.mods.claimFn = resolved.mods.claimFn;
+				return resolved.mods.claimFn;
+			}
+		} catch (_) {}
+		return null;
+	}
+
+	async function claimQuestReward(questId, questName, platform, afterCompletion = false) {
+		const api = state.mods?.api;
+		const claimFn = getClaimFunctionLive();
+		if (!api && !claimFn) return false;
+
+		if (afterCompletion) {
+			await sleep(1200);
+		}
+
+		const QuestsStore = state.mods?.QuestsStore;
+		const quest = QuestsStore?.getQuest?.(questId);
+		if (quest?.userStatus?.claimedAt) {
+			emit("QUEST_CLAIMED", { questId, claimedAt: quest.userStatus.claimedAt });
+			return true;
+		}
+
+		const plat = typeof platform === "number" ? platform : 0;
+		const rewards = quest?.config?.rewardsConfig?.rewards || [];
+		const isOrb = rewards.some(r => r && r.type === 4);
+		const loc = 11;
+		let lastErr = null;
+
+		log("CLAIM", "Attempting to claim reward for: " + questName + "...");
+
+		for (let attempt = 0; attempt < 2; attempt++) {
+			if (state.stopFlag) return false;
+			try {
+				let claimedAt = null;
+				if (claimFn) {
+					const res = await claimFn(questId, plat, loc);
+					if (Array.isArray(res?.errors) && res.errors.length > 0) {
+						const errObj = new Error(String(res.errors[0]?.message || res.errors[0] || "Claim rejected"));
+						errObj.body = { errors: res.errors };
+						throw errObj;
+					}
+					await sleep(250);
+					const updated = QuestsStore?.getQuest?.(questId);
+					claimedAt = updated?.userStatus?.claimedAt || new Date().toISOString();
+				} else {
+					const res = await api.post({
+						url: "/quests/" + questId + "/claim-reward",
+						body: {
+							platform: plat,
+							location: loc,
+							is_targeted: false,
+							metadata_sealed: null,
+							traffic_metadata_sealed: quest?.trafficMetadataSealed ?? null
+						}
+					});
+					claimedAt = res?.body?.claimed_at || res?.body?.user_status?.claimed_at || new Date().toISOString();
+				}
+				log("CLAIMED", "Reward claimed automatically for: " + questName + "!");
+				emit("QUEST_CLAIMED", { questId, claimedAt });
+				emit("TOAST", { level: "success", text: "Claimed reward for " + questName + "!" });
+				return true;
+			} catch (err) {
+				lastErr = err;
+				const body = err?.body || {};
+				const errText = String(body.message || err?.message || err || "");
+				if (body.captcha_key || body.captcha_sitekey || errText.toLowerCase().includes("captcha")) {
+					const msg = "Discord requires CAPTCHA to claim " + questName + ". Click 'Claim Reward' to open Discord.";
+					log("CLAIM", msg);
+					emit("TOAST", { level: "warn", text: msg });
+					return false;
+				}
+				if (err?.status === 429 && attempt === 0) {
+					const waitMs = Math.min(5000, Math.max(1000, (Number(body.retry_after) || 2) * 1000));
+					await sleep(waitMs);
+					continue;
+				}
+				break;
+			}
+		}
+
+		const lastBody = lastErr?.body || {};
+		if (lastErr?.status === 403 || lastBody.code === 10008) {
+			const msg = isOrb
+				? "Discord blocks direct auto-claim for Orbs (" + questName + "). Click 'Claim Reward' inside Discord."
+				: "Discord requires claiming " + questName + " inside the Discord client. Click 'Claim Reward' to open Discord.";
+			log("CLAIM", msg);
+			emit("TOAST", { level: "warn", text: msg });
+		} else {
+			const detail = lastBody.message || lastErr?.message || lastErr || "unknown error";
+			const msg = "Could not auto-claim " + questName + " (" + detail + "). Claim inside Discord.";
+			log("CLAIM", msg);
+			emit("TOAST", { level: "warn", text: msg });
+		}
+		return false;
+	}
+
+	state.openQuestsInDiscord = () => {
+		try {
+			if (window.location && !window.location.pathname.includes("/quests")) {
+				window.history.pushState({}, "", "/quests");
+				window.dispatchEvent(new PopStateEvent("popstate"));
+			}
+		} catch (_) {}
+		return true;
+	};
+
+	state.claim = async (questId, openOnFail = false) => {
+		if (!state.mods) {
+			const scanRes = await state.scan();
+			if (!scanRes.ready) return false;
+		}
+		const rawQuests = await readRawQuests(state.mods);
+		const quest = rawQuests.find(q => q.id === questId);
+		const info = quest ? normalizeQuest(quest, null) : { questName: questId, claimPlatform: 0 };
+		const ok = await claimQuestReward(questId, info.questName, info.claimPlatform, false);
+		await state.scan();
+		if (!ok && openOnFail) {
+			state.openQuestsInDiscord();
+			emit("CLAIM_MANUAL_REQUIRED", { questId });
+		}
+		return ok;
+	};
+
+	state.stop = () => {
+		state.stopFlag = true;
+		state.skipFlag = false;
+		runAllCleanups();
+		state.running = false;
+		state.activeQuestId = null;
+		emit("STATE", { running: false, activeQuestId: null });
+	};
+
+	state.skipCurrent = () => {
+		if (!state.running) return false;
+		state.skipFlag = true;
+		runAllCleanups();
+		log("SKIP", "Skipped current quest; moving to next...");
+		return true;
+	};
+
+	state.scan = async () => {
+		const resolved = resolveDiscordModules();
+		if (!resolved.ready) {
+			emit("NOT_READY", { reason: resolved.reason, status: resolved.status || null });
+			return { ready: false, reason: resolved.reason };
+		}
+		state.mods = resolved.mods;
+		state.moduleStatus = resolved.status;
+		state.moduleCount = resolved.moduleCount || 0;
+		emit("MODULE_STATUS", { status: resolved.status, moduleCount: state.moduleCount });
+
+		const rawQuests = await readRawQuests(resolved.mods);
+		const normalized = rawQuests.map(q => normalizeQuest(q, state.activeQuestId));
+		emit("QUEST_LIST", { quests: normalized });
+		return { ready: true, count: normalized.length };
+	};
+
+	state.diagnose = async () => {
+		const res = await state.scan();
+		let apiHealth = "untested";
+		if (state.mods?.api) {
+			try {
+				const me = await state.mods.api.get({ url: "/quests/@me" });
+				apiHealth = Array.isArray(me?.body?.quests) ? "ok (" + me.body.quests.length + " quests)" : "ok";
+			} catch (e) {
+				apiHealth = "error: " + (e?.message || e);
+			}
+		}
+		const isApp = typeof DiscordNative !== "undefined";
+		log("DIAG", "Modules scanned=" + state.moduleCount + " | API=/quests/@me -> " + apiHealth + " | DesktopNative=" + isApp);
+		return { ...res, apiHealth, isApp, moduleStatus: state.moduleStatus };
+	};
+
+	state.start = async (options = {}) => {
+		if (state.running) {
+			return "ALREADY_RUNNING";
+		}
+
+		const scanRes = await state.scan();
+		if (!scanRes.ready) {
+			return "NOT_READY";
+		}
+
+		const {
+			autoEnroll = true,
+			autoClaim = true,
+			enabledTasks = SUPPORTED_TASKS,
+			targetQuestIds = null
+		} = options;
+
+		const mods = state.mods;
+		const {
+			QuestsStore,
+			api,
+			FluxDispatcher,
+			RunningGameStore,
+			ApplicationStreamingStore,
+			ChannelStore,
+			GuildChannelStore
+		} = mods;
+
+		state.running = true;
+		state.stopFlag = false;
+		state.activeQuestId = null;
+		emit("STATE", { running: true, activeQuestId: null });
+
+		(async () => {
+			try {
+				const rawQuests = await readRawQuests(mods);
+				const isApp = typeof DiscordNative !== "undefined";
+
+				let queue = rawQuests.filter(q => {
+					const info = normalizeQuest(q, null);
+					if (info.completedAt || info.expired || !info.supported) return false;
+					if (!enabledTasks.includes(info.taskName)) return false;
+					if (Array.isArray(targetQuestIds) && targetQuestIds.length > 0 && !targetQuestIds.includes(info.id)) {
+						return false;
+					}
+					return true;
+				});
+
+				// Run quick quests (Video / Activity) BEFORE long 15-min Desktop Game / Stream quests
+				const taskPriority = (t) => {
+					if (t === "WATCH_VIDEO" || t === "WATCH_VIDEO_ON_MOBILE") return 0;
+					if (t === "PLAY_ACTIVITY") return 1;
+					if (t === "PLAY_ON_DESKTOP") return 2;
+					return 3;
+				};
+				queue.sort((a, b) => {
+					const ia = normalizeQuest(a, null);
+					const ib = normalizeQuest(b, null);
+					return taskPriority(ia.taskName) - taskPriority(ib.taskName);
+				});
+
+				// Also auto-claim any already completed but unclaimed quests if enabled
+				if (autoClaim && !Array.isArray(targetQuestIds)) {
+					for (const q of rawQuests) {
+						if (state.stopFlag) break;
+						const info = normalizeQuest(q, null);
+						if (info.completedAt && !info.claimedAt && !info.expired) {
+							await claimQuestReward(info.id, info.questName, info.claimPlatform, false);
+						}
+					}
+				}
+
+				if (queue.length === 0) {
+					log("IDLE", "No eligible uncompleted quests found.");
+					state.running = false;
+					emit("STATE", { running: false, activeQuestId: null });
+					await state.scan();
+					return;
+				}
+
+				log("QUEUE", "Found " + queue.length + " quest(s) to process.");
+
+				while (queue.length > 0 && !state.stopFlag) {
+					let quest = queue.shift();
+					if (!quest) break;
+					state.skipFlag = false;
+
+					let info = normalizeQuest(quest, quest.id);
+					state.activeQuestId = quest.id;
+					emit("STATE", { running: true, activeQuestId: quest.id });
+					emit("QUEST_PROGRESS", {
+						questId: quest.id,
+						secondsDone: info.secondsDone,
+						secondsNeeded: info.secondsNeeded,
+						state: "running"
+					});
+
+					if (!info.enrolledAt) {
+						if (!autoEnroll) {
+							log("SKIP", "Skipping unenrolled quest (auto-enroll off): " + info.questName);
+							continue;
+						}
+						log("ENROLL", "Accepting quest: " + info.questName);
+						try {
+							const enrollRes = await api.post({
+								url: "/quests/" + quest.id + "/enroll",
+								body: { location: 11, is_targeted: false, metadata_raw: null }
+							});
+							await sleep(1500);
+							if (state.stopFlag) break;
+							const refreshed = QuestsStore?.getQuest?.(quest.id);
+							if (refreshed) {
+								quest = refreshed;
+							} else if (enrollRes?.body) {
+								quest = { ...quest, userStatus: enrollRes.body };
+							}
+							info = normalizeQuest(quest, quest.id);
+						} catch (err) {
+							log("ERROR", "Enroll failed for " + info.questName + ": " + (err?.message ?? err));
+							continue;
+						}
+					}
+
+					const pid = Math.floor(Math.random() * 30000) + 1000;
+					const taskName = info.taskName;
+					const secondsNeeded = info.secondsNeeded;
+					let secondsDone = info.secondsDone;
+					const applicationId = info.applicationId;
+					let questFinished = false;
+
+					if (taskName === "WATCH_VIDEO" || taskName === "WATCH_VIDEO_ON_MOBILE") {
+						const maxFuture = 10;
+						const speed = 5;
+						const enrolledAt = new Date(info.enrolledAt ?? Date.now()).getTime();
+						let completed = false;
+						const ticker = startLiveTicker(quest.id, secondsDone, secondsNeeded);
+
+						log("WATCH", "Auto-completing video quest: " + info.questName + " (" + secondsNeeded + "s)");
+
+						while (!state.stopFlag && !state.skipFlag) {
+							const maxAllowed = Math.floor((Date.now() - enrolledAt) / 1000) + maxFuture;
+							const diff = maxAllowed - secondsDone;
+							const timestamp = secondsDone + speed;
+
+							if (diff >= speed) {
+								try {
+									const res = await api.post({
+										url: "/quests/" + quest.id + "/video-progress",
+										body: { timestamp: Math.min(secondsNeeded, timestamp + Math.random()) }
+									});
+									completed = (res.body?.completed_at ?? res.body?.user_status?.completed_at) != null;
+									const serverVal = res.body?.progress?.[taskName]?.value ?? res.body?.user_status?.progress?.[taskName]?.value;
+									secondsDone = Math.min(
+										secondsNeeded,
+										typeof serverVal === "number" ? Math.max(serverVal, timestamp) : timestamp
+									);
+									ticker.sync(secondsDone);
+									log("WATCH", info.questName + ": " + Math.floor(secondsDone) + "s / " + secondsNeeded + "s");
+									emit("QUEST_PROGRESS", {
+										questId: quest.id,
+										secondsDone: Math.floor(secondsDone),
+										secondsNeeded,
+										state: completed ? "completed" : "running"
+									});
+									if (completed) break;
+								} catch (e) {
+									if (e?.status === 429) {
+										const waitSec = Number(e?.body?.retry_after || 5);
+										log("WAIT", "Rate limited, pausing " + waitSec + "s...");
+										await sleep(waitSec * 1000);
+										continue;
+									}
+									log("ERROR", "Video progress failed for " + info.questName + ": " + (e?.message ?? e));
+									break;
+								}
+							}
+
+							if (timestamp >= secondsNeeded) break;
+							await sleep(1000);
+						}
+
+						ticker.stop();
+
+						if (!state.stopFlag && !state.skipFlag && !completed) {
+							const waitNeeded = (enrolledAt + Math.max(0, secondsNeeded - maxFuture) * 1000) - Date.now();
+							if (waitNeeded > 0 && waitNeeded < 15000) {
+								await sleep(waitNeeded + 300);
+							}
+							if (!state.stopFlag) {
+								try {
+									const finalRes = await api.post({
+										url: "/quests/" + quest.id + "/video-progress",
+										body: { timestamp: secondsNeeded }
+									});
+									completed = (finalRes.body?.completed_at ?? finalRes.body?.user_status?.completed_at) != null || true;
+								} catch (e) {
+									log("ERROR", "Final video tick failed for " + info.questName + ": " + (e?.message ?? e));
+								}
+							}
+						}
+
+						if (!state.stopFlag && !state.skipFlag && completed) {
+							questFinished = true;
+							log("DONE", "Completed: " + info.questName);
+							emit("QUEST_DONE", { questId: quest.id, secondsDone: secondsNeeded, secondsNeeded });
+						}
+
+					} else if (taskName === "PLAY_ON_DESKTOP" && isApp && RunningGameStore) {
+						try {
+							let appData = null;
+							if (applicationId) {
+								const res = await api.get({ url: "/applications/public?application_ids=" + applicationId });
+								appData = res.body?.[0] ?? null;
+							}
+							const appName = appData?.name || info.applicationName || info.questName;
+							const exeName = appData?.executables?.find(x => x.os === "win32")?.name?.replace(">", "")
+								?? appName.replace(/[\\/\\\\:*?"<>|]/g, "") + ".exe";
+
+							const ticker = startLiveTicker(quest.id, secondsDone, secondsNeeded);
+
+							await new Promise((resolve) => {
+								if (state.stopFlag) {
+									resolve();
+									return;
+								}
+
+								const fakeGame = {
+									cmdLine: "C:\\\\Program Files\\\\" + appName + "\\\\" + exeName,
+									exeName,
+									exePath: "c:/program files/" + appName.toLowerCase() + "/" + exeName,
+									hidden: false,
+									isLauncher: false,
+									id: applicationId,
+									name: appName,
+									pid,
+									pidPath: [pid],
+									processName: appName,
+									start: Date.now()
+								};
+
+								const realGames = RunningGameStore.getRunningGames();
+								const fakeGames = [fakeGame];
+								const realGetRunningGames = RunningGameStore.getRunningGames;
+								const realGetGameForPID = RunningGameStore.getGameForPID;
+								let cleaned = false;
+
+								RunningGameStore.getRunningGames = () => fakeGames;
+								RunningGameStore.getGameForPID = (p) => fakeGames.find(x => x.pid === p);
+								FluxDispatcher.dispatch({ type: "RUNNING_GAMES_CHANGE", removed: realGames, added: [fakeGame], games: fakeGames });
+
+								const cleanupGame = () => {
+									if (cleaned) return;
+									cleaned = true;
+									ticker.stop();
+									RunningGameStore.getRunningGames = realGetRunningGames;
+									RunningGameStore.getGameForPID = realGetGameForPID;
+									FluxDispatcher.dispatch({ type: "RUNNING_GAMES_CHANGE", removed: [fakeGame], added: [], games: [] });
+									FluxDispatcher.unsubscribe("QUESTS_SEND_HEARTBEAT_SUCCESS", onHeartbeat);
+									resolve();
+								};
+
+								const onHeartbeat = (data) => {
+									if (state.stopFlag || state.skipFlag) {
+										cleanupGame();
+										return;
+									}
+									if (data.questId && data.questId !== quest.id) return;
+									const rawVal = data?.userStatus?.progress?.PLAY_ON_DESKTOP?.value
+										?? data?.userStatus?.streamProgressSeconds
+										?? QuestsStore?.getQuest?.(quest.id)?.userStatus?.progress?.PLAY_ON_DESKTOP?.value
+										?? 0;
+									const progress = Math.floor(Number(rawVal) || 0);
+									ticker.sync(progress);
+									log("GAME", info.questName + ": " + progress + "s / " + secondsNeeded + "s");
+									emit("QUEST_PROGRESS", {
+										questId: quest.id,
+										secondsDone: Math.min(secondsNeeded, progress),
+										secondsNeeded,
+										state: progress >= secondsNeeded ? "completed" : "running"
+									});
+									if (progress >= secondsNeeded) {
+										questFinished = true;
+										log("DONE", "Completed: " + info.questName);
+										emit("QUEST_DONE", { questId: quest.id, secondsDone: secondsNeeded, secondsNeeded });
+										cleanupGame();
+									}
+								};
+
+								state.cleanups.push(cleanupGame);
+								FluxDispatcher.subscribe("QUESTS_SEND_HEARTBEAT_SUCCESS", onHeartbeat);
+								log("GAME", "Simulating " + appName + " for " + info.questName + "...");
+							});
+						} catch (e) {
+							log("ERROR", "PLAY_ON_DESKTOP failed for " + info.questName + ": " + (e?.message ?? e));
+						}
+
+					} else if (taskName === "STREAM_ON_DESKTOP" && isApp && ApplicationStreamingStore) {
+						const ticker = startLiveTicker(quest.id, secondsDone, secondsNeeded);
+
+						await new Promise((resolve) => {
+							if (state.stopFlag) {
+								resolve();
+								return;
+							}
+
+							const realFunc = ApplicationStreamingStore.getStreamerActiveStreamMetadata;
+							let cleaned = false;
+							ApplicationStreamingStore.getStreamerActiveStreamMetadata = () => ({ id: applicationId, pid, sourceName: null });
+
+							const cleanupStream = () => {
+								if (cleaned) return;
+								cleaned = true;
+								ticker.stop();
+								ApplicationStreamingStore.getStreamerActiveStreamMetadata = realFunc;
+								FluxDispatcher.unsubscribe("QUESTS_SEND_HEARTBEAT_SUCCESS", onHeartbeat);
+								resolve();
+							};
+
+							const onHeartbeat = (data) => {
+								if (state.stopFlag || state.skipFlag) {
+									cleanupStream();
+									return;
+								}
+								if (data.questId && data.questId !== quest.id) return;
+								const rawVal = data?.userStatus?.progress?.STREAM_ON_DESKTOP?.value
+									?? data?.userStatus?.streamProgressSeconds
+									?? QuestsStore?.getQuest?.(quest.id)?.userStatus?.progress?.STREAM_ON_DESKTOP?.value
+									?? 0;
+								const progress = Math.floor(Number(rawVal) || 0);
+								ticker.sync(progress);
+								log("STREAM", info.questName + ": " + progress + "s / " + secondsNeeded + "s");
+								emit("QUEST_PROGRESS", {
+									questId: quest.id,
+									secondsDone: Math.min(secondsNeeded, progress),
+									secondsNeeded,
+									state: progress >= secondsNeeded ? "completed" : "running"
+								});
+								if (progress >= secondsNeeded) {
+									questFinished = true;
+									log("DONE", "Completed: " + info.questName);
+									emit("QUEST_DONE", { questId: quest.id, secondsDone: secondsNeeded, secondsNeeded });
+									cleanupStream();
+								}
+							};
+
+							state.cleanups.push(cleanupStream);
+							FluxDispatcher.subscribe("QUESTS_SEND_HEARTBEAT_SUCCESS", onHeartbeat);
+							log("STREAM", "Spoofing stream for " + info.questName + " (stream any window in VC with 1+ person).");
+						});
+
+					} else if (taskName === "PLAY_ACTIVITY" && ChannelStore && GuildChannelStore) {
+						const privateChannelId = ChannelStore.getSortedPrivateChannels?.()[0]?.id;
+						const guildWithVoice = Object.values(GuildChannelStore.getAllGuilds?.() ?? {}).find(x => x != null && x.VOCAL?.length > 0);
+						const channelId = privateChannelId ?? guildWithVoice?.VOCAL?.[0]?.channel?.id;
+
+						if (!channelId) {
+							log("ERROR", "No private or voice channel found for " + info.questName);
+							continue;
+						}
+
+						const streamKey = "call:" + channelId + ":1";
+						const ticker = startLiveTicker(quest.id, secondsDone, secondsNeeded);
+
+						while (!state.stopFlag && !state.skipFlag) {
+							try {
+								const res = await api.post({
+									url: "/quests/" + quest.id + "/heartbeat",
+									body: { stream_key: streamKey, terminal: false }
+								});
+								const rawAct = res.body?.progress?.PLAY_ACTIVITY?.value ?? res.body?.user_status?.progress?.PLAY_ACTIVITY?.value ?? 0;
+								const progress = Math.floor(Number(rawAct) || 0);
+								ticker.sync(progress);
+								log("ACTIVITY", info.questName + ": " + progress + "s / " + secondsNeeded + "s");
+								emit("QUEST_PROGRESS", {
+									questId: quest.id,
+									secondsDone: Math.min(secondsNeeded, progress),
+									secondsNeeded,
+									state: progress >= secondsNeeded ? "completed" : "running"
+								});
+								if (progress >= secondsNeeded) {
+									await api.post({
+										url: "/quests/" + quest.id + "/heartbeat",
+										body: { stream_key: streamKey, terminal: true }
+									});
+									questFinished = true;
+									log("DONE", "Completed: " + info.questName);
+									emit("QUEST_DONE", { questId: quest.id, secondsDone: secondsNeeded, secondsNeeded });
+									break;
+								}
+							} catch (e) {
+								log("ERROR", "Activity heartbeat failed for " + info.questName + ": " + (e?.message ?? e));
+								break;
+							}
+							await sleep(20000);
+						}
+
+						ticker.stop();
+					} else {
+						log("SKIP", "Unsupported or unavailable module for: " + info.questName + " (" + taskName + ")");
+					}
+
+					if (questFinished && autoClaim && !state.stopFlag && !state.skipFlag) {
+						await claimQuestReward(quest.id, info.questName, info.claimPlatform, true);
+					}
+				}
+
+				state.running = false;
+				state.activeQuestId = null;
+				if (state.stopFlag) {
+					log("STOPPED", "Quest runner stopped cleanly.");
+				} else {
+					log("ALL_DONE", "All queued quests finished!");
+				}
+				emit("STATE", { running: false, activeQuestId: null });
+				await state.scan();
+			} catch (fatalErr) {
+				runAllCleanups();
+				state.running = false;
+				state.activeQuestId = null;
+				log("ERROR", "Quest runner failed: " + (fatalErr?.message ?? fatalErr));
+				emit("STATE", { running: false, activeQuestId: null });
+			}
+		})();
+
+		return "STARTED";
+	};
+
+	return "INITIALIZED";
+})();
