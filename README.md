@@ -8,7 +8,7 @@ A standalone Windows tool (`DiscordQuestCompleter.exe`) that automatically enrol
 
 Click the link below to download the app directly onto your Windows PC (no Node.js, coding, or GitHub account required):
 
-### 👉 [Download DiscordQuestCompleter.exe (v1.0.0)](https://github.com/thenudasahas2008/DiscordAllQuestCompleter/releases/download/v1.0.0/DiscordQuestCompleter.exe)
+### 👉 [Download DiscordQuestCompleter.exe (Latest)](https://github.com/thenudasahas2008/DiscordAllQuestCompleter/releases/latest/download/DiscordQuestCompleter.exe)
 
 *(Or visit the [Releases Page](https://github.com/thenudasahas2008/DiscordAllQuestCompleter/releases/latest) and click `DiscordQuestCompleter.exe` under **Assets**.)*
 
@@ -31,14 +31,14 @@ Click the link below to download the app directly onto your Windows PC (no Node.
 ## How to Download and Use (Step-by-Step)
 
 1. **Download the `.exe`:**
-   - Click **[Download DiscordQuestCompleter.exe (v1.0.0)](https://github.com/thenudasahas2008/DiscordAllQuestCompleter/releases/download/v1.0.0/DiscordQuestCompleter.exe)** above and save it anywhere (for example, your Desktop or Downloads folder).
+   - Click **[Download DiscordQuestCompleter.exe (Latest)](https://github.com/thenudasahas2008/DiscordAllQuestCompleter/releases/latest/download/DiscordQuestCompleter.exe)** above and save it anywhere (for example, your Desktop or Downloads folder).
 2. **Open & Sign In to Discord:**
-   - Make sure the **Discord Windows Desktop App** is installed (`%LOCALAPPDATA%\Discord`) and you are logged into your Discord account.
+   - Make sure the **Discord Windows Desktop App** (Standard, PTB, or Canary) is installed and you are logged into your Discord account.
 3. **Run `DiscordQuestCompleter.exe`:**
    - Double-click **`DiscordQuestCompleter.exe`**.
    - *Note:* If Windows shows a blue **"Windows protected your PC"** (SmartScreen) popup because the `.exe` is unsigned, click **More info** → **Run anyway**.
 4. **Let It Run:**
-   - A black command window will open (`[BOOT]`). If Discord wasn't started with remote debugging enabled, the tool will automatically restart Discord with port `9222` and attach to it.
+   - A black command window will open (`[BOOT]`). The tool automatically restarts Discord with a free remote debugging port (if Discord is running as Administrator, accept the one-time Windows UAC prompt to let it restart cleanly) and attaches to it.
    - It will scan for active quests, auto-enroll (`[ENROLL]`), and show live progress in seconds (`[WATCH]`, `[GAME]`, `[STREAM]`, `[ACTIVITY]`).
    - *(Only if you have a `STREAM_ON_DESKTOP` quest: join a voice channel with at least 1 other person and stream any window while it runs.)*
 5. **Claim Your Rewards:**

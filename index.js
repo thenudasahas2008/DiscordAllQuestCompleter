@@ -1,10 +1,20 @@
 const http = require("http");
+const net = require("net");
 const { spawn, execSync } = require("child_process");
 const path = require("path");
 const fs = require("fs");
 const WebSocket = require("ws");
 
-const DEBUG_PORT = 9222;
+const PREFERRED_DEBUG_PORT = 9222;
+const DISCORD_IMAGE_NAMES = [
+	"Discord.exe",
+	"DiscordPTB.exe",
+	"DiscordCanary.exe",
+	"Update.exe",
+	"updater_bootstrap.exe"
+];
+
+let activeDebugPort = PREFERRED_DEBUG_PORT;
 let activeWs = null;
 let isShuttingDown = false;
 let resolveStopAck = null;
@@ -341,9 +351,22 @@ const STOP_PAYLOAD = `
 })();
 `;
 
-function getDebugTargets() {
+function sleepMs(ms) {
+	return new Promise(r => setTimeout(r, ms));
+}
+
+function isDiscordPageTarget(target) {
+	return Boolean(
+		target &&
+		target.type === "page" &&
+		typeof target.url === "string" &&
+		(target.url.includes("discord.com") || target.url.includes("discordapp.com"))
+	);
+}
+
+function getDebugTargets(port = activeDebugPort) {
 	return new Promise((resolve, reject) => {
-		const req = http.get(`http://127.0.0.1:${DEBUG_PORT}/json`, (res) => {
+		const req = http.get(`http://127.0.0.1:${port}/json`, (res) => {
 			let data = "";
 			res.on("data", chunk => data += chunk);
 			res.on("end", () => {
@@ -355,34 +378,236 @@ function getDebugTargets() {
 			});
 		});
 		req.on("error", reject);
-		req.setTimeout(1500, () => {
+		req.setTimeout(2000, () => {
 			req.destroy();
 			reject(new Error("timeout"));
 		});
 	});
 }
 
-function findDirectDiscordExe() {
-	const discordDir = path.join(process.env.LOCALAPPDATA || "", "Discord");
-	if (!fs.existsSync(discordDir)) return null;
-	const appDirs = fs.readdirSync(discordDir)
-		.filter(name => name.startsWith("app-"))
-		.sort()
-		.reverse();
-	for (const dir of appDirs) {
-		const candidate = path.join(discordDir, dir, "Discord.exe");
-		if (fs.existsSync(candidate)) return candidate;
-	}
-	return null;
+function checkPortFree(port) {
+	return new Promise((resolve) => {
+		const srv = net.createServer();
+		srv.unref();
+		srv.once("error", () => resolve(null));
+		srv.listen(port, "127.0.0.1", () => {
+			const addr = srv.address();
+			const boundPort = addr && typeof addr === "object" ? addr.port : null;
+			srv.close(() => resolve(boundPort));
+		});
+	});
 }
 
-async function waitForDiscordTarget(attempts, delayMs) {
-	for (let i = 0; i < attempts; i++) {
-		await new Promise(r => setTimeout(r, delayMs));
+async function chooseFreeDebugPort() {
+	if (await checkPortFree(PREFERRED_DEBUG_PORT)) {
+		return PREFERRED_DEBUG_PORT;
+	}
+	const ephemeral = await checkPortFree(0);
+	if (!ephemeral) {
+		throw new Error("Could not find a free local TCP port for remote debugging.");
+	}
+	console.log(`[BOOT] Port ${PREFERRED_DEBUG_PORT} is busy; using free port ${ephemeral} instead.`);
+	return ephemeral;
+}
+
+function getAliveDiscordImages() {
+	try {
+		const out = execSync("tasklist /FO CSV /NH", { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+		const lowerOut = out.toLowerCase();
+		return DISCORD_IMAGE_NAMES.filter(img => lowerOut.includes(`"${img.toLowerCase()}"`));
+	} catch (_) {
+		return [];
+	}
+}
+
+function detectRunningDiscordInfo() {
+	const info = { paths: [], debugPort: null };
+	try {
+		const psScript = [
+			"Get-CimInstance Win32_Process -Filter \"Name='Discord.exe' OR Name='DiscordPTB.exe' OR Name='DiscordCanary.exe'\"",
+			"| Select-Object ExecutablePath, CommandLine",
+			"| ConvertTo-Json -Compress"
+		].join(" ");
+		const out = execSync(`powershell -NoProfile -Command "${psScript.replace(/"/g, '\\"')}"`, {
+			encoding: "utf8",
+			timeout: 5000,
+			stdio: ["ignore", "pipe", "ignore"]
+		}).trim();
+		if (!out) return info;
+
+		const parsed = JSON.parse(out);
+		const list = Array.isArray(parsed) ? parsed : [parsed];
+		for (const proc of list) {
+			if (proc?.ExecutablePath && fs.existsSync(proc.ExecutablePath)) {
+				if (!info.paths.includes(proc.ExecutablePath)) {
+					info.paths.push(proc.ExecutablePath);
+				}
+			}
+			const cmd = proc?.CommandLine || "";
+			const match = cmd.match(/--remote-debugging-port=(\d+)/i);
+			if (match && !info.debugPort) {
+				info.debugPort = Number(match[1]);
+			}
+		}
+	} catch (_) {}
+	return info;
+}
+
+async function killAllDiscordProcesses() {
+	let alive = getAliveDiscordImages();
+	if (alive.length === 0) return;
+
+	const killArgs = alive.map(img => `/IM "${img}"`).join(" ");
+	try {
+		execSync(`taskkill /F /T ${killArgs}`, { stdio: "ignore" });
+	} catch (_) {}
+
+	for (let i = 0; i < 8; i++) {
+		await sleepMs(450);
+		alive = getAliveDiscordImages();
+		if (alive.length === 0) {
+			await sleepMs(1200);
+			return;
+		}
+	}
+
+	// If Discord is running elevated (Administrator), normal taskkill gets Access Denied.
+	// Trigger a one-time UAC prompt solely to terminate the elevated Discord process.
+	console.log("[BOOT] Discord is running with Administrator privileges.");
+	console.log("[BOOT] Requesting one-time UAC permission to close elevated Discord...");
+	const elevatedKillCmd = alive.map(img => `/IM ${img}`).join(" ");
+	try {
+		execSync(
+			`powershell -NoProfile -Command "Start-Process cmd -ArgumentList '/c taskkill /F /T ${elevatedKillCmd}' -Verb RunAs -WindowStyle Hidden -Wait"`,
+			{ stdio: "ignore", timeout: 30000 }
+		);
+	} catch (_) {}
+
+	for (let i = 0; i < 10; i++) {
+		await sleepMs(500);
+		alive = getAliveDiscordImages();
+		if (alive.length === 0) {
+			await sleepMs(1200);
+			return;
+		}
+	}
+
+	throw new Error(
+		`Could not close running Discord (${alive.join(", ")}). Please quit Discord from the system tray or approve the UAC prompt, then try again.`
+	);
+}
+
+function readNextVersionFromInstallState(channelDir) {
+	try {
+		const tomlPath = path.join(channelDir, "install-state", "app.toml");
+		if (!fs.existsSync(tomlPath)) return null;
+		const content = fs.readFileSync(tomlPath, "utf8");
+		const match = content.match(/next\s*=\s*"([^"]+)"/);
+		return match ? match[1] : null;
+	} catch (_) {
+		return null;
+	}
+}
+
+function findDiscordInstallations(runningPaths = []) {
+	const directExes = [];
+	const updateLaunchers = [];
+
+	const addDirect = (exePath) => {
+		if (exePath && fs.existsSync(exePath) && !directExes.includes(exePath)) {
+			directExes.push(exePath);
+		}
+	};
+
+	const addUpdate = (updateExe, exeName) => {
+		if (
+			updateExe &&
+			fs.existsSync(updateExe) &&
+			!updateLaunchers.some(u => u.updateExe === updateExe && u.exeName === exeName)
+		) {
+			updateLaunchers.push({ updateExe, exeName });
+		}
+	};
+
+	for (const runningExe of runningPaths) {
+		const dirName = path.basename(path.dirname(runningExe));
+		if (dirName.startsWith("app-")) {
+			addDirect(runningExe);
+			const parentDir = path.dirname(path.dirname(runningExe));
+			addUpdate(path.join(parentDir, "Update.exe"), path.basename(runningExe));
+		}
+	}
+
+	const localAppData = process.env.LOCALAPPDATA || "";
+	const channels = [
+		{ folder: "Discord", exe: "Discord.exe" },
+		{ folder: "DiscordPTB", exe: "DiscordPTB.exe" },
+		{ folder: "DiscordCanary", exe: "DiscordCanary.exe" }
+	];
+
+	for (const ch of channels) {
+		const channelDir = path.join(localAppData, ch.folder);
+		if (!fs.existsSync(channelDir)) continue;
+
+		const nextVer = readNextVersionFromInstallState(channelDir);
+		if (nextVer) {
+			addDirect(path.join(channelDir, `app-${nextVer}`, ch.exe));
+		}
+
 		try {
-			const targets = await getDebugTargets();
-			if (targets.some(t => t.type === "page" && t.url.includes("discord.com"))) {
-				await new Promise(r => setTimeout(r, 4000));
+			const appDirs = fs.readdirSync(channelDir)
+				.filter(name => name.startsWith("app-"))
+				.sort((a, b) => b.localeCompare(a, undefined, { numeric: true, sensitivity: "base" }));
+			for (const dir of appDirs) {
+				addDirect(path.join(channelDir, dir, ch.exe));
+			}
+		} catch (_) {}
+
+		addUpdate(path.join(channelDir, "Update.exe"), ch.exe);
+	}
+
+	return { directExes, updateLaunchers };
+}
+
+async function waitForDiscordTarget(port, { portTimeoutMs, totalTimeoutMs }) {
+	const start = Date.now();
+	let portOpened = false;
+	let lastLoadingLog = 0;
+
+	while (Date.now() - start < totalTimeoutMs) {
+		await sleepMs(1500);
+		try {
+			const targets = await getDebugTargets(port);
+			if (!portOpened) {
+				portOpened = true;
+			}
+			if (targets.some(isDiscordPageTarget)) {
+				await sleepMs(3000);
+				return "READY";
+			}
+			const now = Date.now();
+			if (now - lastLoadingLog >= 12000) {
+				console.log("[BOOT] Discord is updating or loading, please wait...");
+				lastLoadingLog = now;
+			}
+		} catch (_) {
+			if (!portOpened && Date.now() - start >= portTimeoutMs) {
+				return "PORT_TIMEOUT";
+			}
+		}
+	}
+
+	return portOpened ? "LOAD_TIMEOUT" : "PORT_TIMEOUT";
+}
+
+async function tryAttachExistingDebugSession(candidatePorts) {
+	for (const port of candidatePorts) {
+		if (!port) continue;
+		try {
+			const targets = await getDebugTargets(port);
+			if (targets.some(isDiscordPageTarget)) {
+				activeDebugPort = port;
+				console.log(`[BOOT] Attached to running Discord debug session on port ${port}.`);
 				return true;
 			}
 		} catch (_) {}
@@ -391,55 +616,74 @@ async function waitForDiscordTarget(attempts, delayMs) {
 }
 
 async function ensureDiscordDebugReady() {
-	try {
-		const targets = await getDebugTargets();
-		if (targets.some(t => t.type === "page" && t.url.includes("discord.com"))) {
-			console.log("[BOOT] Attached to running Discord debug session on port 9222.");
-			return;
-		}
-	} catch (_) {}
+	const runningInfo = detectRunningDiscordInfo();
 
-	console.log("[BOOT] Restarting Discord with remote debugging port 9222...");
-	try {
-		execSync("taskkill /F /IM Discord.exe", { stdio: "ignore" });
-	} catch (_) {}
-
-	await new Promise(r => setTimeout(r, 2000));
-
-	const updateExe = path.join(process.env.LOCALAPPDATA || "", "Discord", "Update.exe");
-	if (!fs.existsSync(updateExe)) {
-		throw new Error(`Discord Update.exe not found at: ${updateExe}`);
-	}
-
-	spawn(
-		updateExe,
-		["--processStart", "Discord.exe", `--process-start-args=--remote-debugging-port=${DEBUG_PORT}`],
-		{ detached: true, stdio: "ignore" }
-	).unref();
-
-	console.log("[BOOT] Waiting for Discord client to load...");
-	if (await waitForDiscordTarget(12, 1500)) {
+	if (await tryAttachExistingDebugSession([runningInfo.debugPort, PREFERRED_DEBUG_PORT])) {
 		return;
 	}
 
-	const directExe = findDirectDiscordExe();
-	if (directExe) {
-		console.log("[BOOT] Retrying direct Discord launch with debug flag...");
-		try {
-			execSync("taskkill /F /IM Discord.exe", { stdio: "ignore" });
-		} catch (_) {}
-		await new Promise(r => setTimeout(r, 1500));
-		spawn(directExe, [`--remote-debugging-port=${DEBUG_PORT}`], {
+	const installs = findDiscordInstallations(runningInfo.paths);
+	if (installs.directExes.length === 0 && installs.updateLaunchers.length === 0) {
+		throw new Error(
+			"Discord Desktop installation not found. Please install Discord (Standard, PTB, or Canary) and sign in."
+		);
+	}
+
+	await killAllDiscordProcesses();
+
+	// Strategy 1: Launch versioned Discord.exe directly (fastest, avoids Update.exe stripping flags)
+	for (const directExe of installs.directExes) {
+		activeDebugPort = await chooseFreeDebugPort();
+		console.log(`[BOOT] Starting Discord with remote debugging on port ${activeDebugPort}...`);
+		spawn(directExe, [`--remote-debugging-port=${activeDebugPort}`], {
 			detached: true,
 			stdio: "ignore"
 		}).unref();
 
-		if (await waitForDiscordTarget(20, 1500)) {
+		console.log("[BOOT] Waiting for Discord client to load...");
+		const status = await waitForDiscordTarget(activeDebugPort, {
+			portTimeoutMs: 25000,
+			totalTimeoutMs: 90000
+		});
+		if (status === "READY") {
 			return;
 		}
+		if (status === "LOAD_TIMEOUT") {
+			throw new Error(
+				`Discord opened debug port ${activeDebugPort} but did not finish loading within 90s. Check your internet connection or Discord window.`
+			);
+		}
+		await killAllDiscordProcesses();
 	}
 
-	throw new Error("Timed out waiting for Discord to open on port 9222.");
+	// Strategy 2: Fallback to Update.exe launcher
+	for (const launcher of installs.updateLaunchers) {
+		activeDebugPort = await chooseFreeDebugPort();
+		console.log(`[BOOT] Retrying via Discord updater on port ${activeDebugPort}...`);
+		spawn(
+			launcher.updateExe,
+			["--processStart", launcher.exeName, `--process-start-args=--remote-debugging-port=${activeDebugPort}`],
+			{ detached: true, stdio: "ignore" }
+		).unref();
+
+		const status = await waitForDiscordTarget(activeDebugPort, {
+			portTimeoutMs: 30000,
+			totalTimeoutMs: 90000
+		});
+		if (status === "READY") {
+			return;
+		}
+		if (status === "LOAD_TIMEOUT") {
+			throw new Error(
+				`Discord opened debug port ${activeDebugPort} but did not finish loading within 90s. Check your internet connection or Discord window.`
+			);
+		}
+		await killAllDiscordProcesses();
+	}
+
+	throw new Error(
+		"Timed out waiting for Discord to open a remote debugging port. Make sure antivirus/firewall is not blocking Discord or this tool."
+	);
 }
 
 async function stopAndExit() {
@@ -480,12 +724,13 @@ async function main() {
 
 	await ensureDiscordDebugReady();
 
-	const targets = await getDebugTargets();
-	const discordPage = targets.find(t => t.type === "page" && t.url.includes("discord.com"));
+	const targets = await getDebugTargets(activeDebugPort);
+	const discordPage = targets.find(isDiscordPageTarget);
 	if (!discordPage || !discordPage.webSocketDebuggerUrl) {
 		throw new Error("Discord page target not found.");
 	}
 
+	let loginHintShown = false;
 	activeWs = new WebSocket(discordPage.webSocketDebuggerUrl);
 
 	activeWs.on("open", () => {
@@ -497,7 +742,7 @@ async function main() {
 		}));
 	});
 
-	activeWs.on("message", (raw) => {
+	activeWs.on("message", async (raw) => {
 		let msg;
 		try {
 			msg = JSON.parse(raw.toString());
@@ -513,7 +758,22 @@ async function main() {
 		} else if (msg.id === 2) {
 			const status = msg.result?.result?.value;
 			if (status === "NOT_READY") {
-				console.log("[WAIT] Discord still loading modules, retrying in 3s...");
+				let onLoginScreen = false;
+				try {
+					const currentTargets = await getDebugTargets(activeDebugPort);
+					const page = currentTargets.find(isDiscordPageTarget);
+					onLoginScreen = Boolean(page && page.url.includes("/login"));
+				} catch (_) {}
+
+				if (onLoginScreen) {
+					if (!loginHintShown) {
+						console.log("[WAIT] Please log in to your Discord account in the Discord window...");
+						loginHintShown = true;
+					}
+				} else {
+					console.log("[WAIT] Discord still loading modules, retrying in 3s...");
+				}
+
 				setTimeout(() => {
 					if (!isShuttingDown && activeWs && activeWs.readyState === WebSocket.OPEN) {
 						activeWs.send(JSON.stringify({
@@ -545,7 +805,18 @@ async function main() {
 	});
 }
 
+function waitBeforeFatalExit() {
+	if (process.stdin.isTTY) {
+		console.log("\nPress Enter or close this window to exit...");
+		process.stdin.resume();
+		process.stdin.once("data", () => process.exit(1));
+		setTimeout(() => process.exit(1), 60000).unref();
+	} else {
+		setTimeout(() => process.exit(1), 15000);
+	}
+}
+
 main().catch(err => {
 	console.error("[FATAL]", err.message);
-	setTimeout(() => process.exit(1), 4000);
+	waitBeforeFatalExit();
 });
