@@ -56,7 +56,7 @@ namespace DiscordQuestStudio
 
 	public class StudioWindow : Window
 	{
-		private const string AppVersion = "3.11.0";
+		private const string AppVersion = "3.11.1";
 		private const string GitHubLatestReleaseApi = "https://api.github.com/repos/thenudasahas2008/DiscordAllQuestCompleter/releases/latest";
 		private const string GitHubReleasesPageUrl = "https://github.com/thenudasahas2008/DiscordAllQuestCompleter/releases/latest";
 		private static readonly HttpClient UpdateHttp = CreateUpdateHttpClient();
@@ -1571,7 +1571,7 @@ namespace DiscordQuestStudio
 			}
 			try
 			{
-				Process.Start(new ProcessStartInfo { FileName = "discord://-/quests/" + (questId ?? ""), UseShellExecute = true });
+				Process.Start(new ProcessStartInfo { FileName = "discord://-/quest-home" + (!string.IsNullOrEmpty(questId) ? "#" + questId : ""), UseShellExecute = true });
 			}
 			catch { }
 		}
@@ -1586,7 +1586,7 @@ namespace DiscordQuestStudio
 			}
 			try
 			{
-				Process.Start(new ProcessStartInfo { FileName = "discord://-/quests", UseShellExecute = true });
+				Process.Start(new ProcessStartInfo { FileName = "discord://-/quest-home", UseShellExecute = true });
 			}
 			catch { }
 		}
@@ -1813,7 +1813,7 @@ namespace DiscordQuestStudio
 			{
 				try
 				{
-					Process.Start(new ProcessStartInfo { FileName = "discord://-/quests", UseShellExecute = true });
+					Process.Start(new ProcessStartInfo { FileName = "discord://-/quest-home", UseShellExecute = true });
 				}
 				catch { }
 			}

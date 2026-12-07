@@ -328,14 +328,14 @@
 				for (const fn of Object.values(exp)) {
 					if (typeof fn !== "function") continue;
 					const s = Function.prototype.toString.call(fn);
-					if (/initialQuest:[a-zA-Z0-9_$]+,sourceQuestContent:[a-zA-Z0-9_$]+,questSeriesHero:[a-zA-Z0-9_$]+,location:[a-zA-Z0-9_$]+/.test(s)) {
-						out.orbs = fn;
-					} else if (/initialQuest:[a-zA-Z0-9_$]+,sourceQuestContent:[a-zA-Z0-9_$]+,location:[a-zA-Z0-9_$]+,preview:/.test(s)) {
-						out.collectible = fn;
-					} else if (/initialQuest:[a-zA-Z0-9_$]+,location:[a-zA-Z0-9_$]+,sourceQuestContent:[a-zA-Z0-9_$]+,questSeriesHero:/.test(s)) {
-						out.inGame = fn;
-					} else if (/quest:[a-zA-Z0-9_$]+,sourceQuestContent:[a-zA-Z0-9_$]+,questSeriesHero:[a-zA-Z0-9_$]+,location:/.test(s)) {
+					if (fn.length === 1 && /quest:[a-zA-Z0-9_$]+,sourceQuestContent:[a-zA-Z0-9_$]+,questSeriesHero:/.test(s)) {
 						out.generic = fn;
+					} else if (fn.length >= 3 && /initialQuest:[a-zA-Z0-9_$]+,sourceQuestContent:[a-zA-Z0-9_$]+,questSeriesHero:[a-zA-Z0-9_$]+,location:/.test(s)) {
+						out.orbs = fn;
+					} else if (fn.length >= 3 && /initialQuest:[a-zA-Z0-9_$]+,sourceQuestContent:[a-zA-Z0-9_$]+,location:[a-zA-Z0-9_$]+,preview:/.test(s)) {
+						out.collectible = fn;
+					} else if (fn.length >= 3 && /initialQuest:[a-zA-Z0-9_$]+,location:[a-zA-Z0-9_$]+,sourceQuestContent:[a-zA-Z0-9_$]+,questSeriesHero:/.test(s)) {
+						out.inGame = fn;
 					}
 				}
 				return (out.orbs || out.collectible || out.inGame || out.generic) ? out : null;
@@ -638,13 +638,13 @@
 		return null;
 	}
 
-	async function claimQuestReward(questId, questName, platform, afterCompletion = false, showWarnToast = false) {
+	async function claimQuestReward(questId, questName, platform, afterCompletion = false, showWarnToast = false, allowModalFallback = false) {
 		const api = state.mods?.api;
 		const claimFn = getClaimFunctionLive();
 		if (!api && !claimFn) return false;
 
 		if (afterCompletion) {
-			await sleep(1200);
+			await sleep(1400);
 		}
 
 		const QuestsStore = state.mods?.QuestsStore;
@@ -654,9 +654,9 @@
 			return true;
 		}
 
-		const plat = typeof platform === "number" ? platform : 0;
 		const rewards = quest?.config?.rewardsConfig?.rewards || [];
 		const isOrb = rewards.some(r => r && r.type === 4);
+		const plat = isOrb ? 0 : (typeof platform === "number" ? platform : 0);
 		const loc = 11;
 		let lastErr = null;
 
@@ -698,9 +698,12 @@
 				const body = err?.body || {};
 				const errText = String(body.message || err?.message || err || "");
 				if (body.captcha_key || body.captcha_sitekey || errText.toLowerCase().includes("captcha")) {
-					const msg = "CAPTCHA required to claim " + questName + ". Click 'Claim Reward' to open Discord.";
-					log("CLAIM", msg);
-					if (showWarnToast) emit("TOAST", { level: "warn", text: msg });
+					log("CLAIM", "Verification needed to claim " + questName + "; opening Discord claim modal...");
+					if (allowModalFallback && quest && openRewardModalInDiscord(quest)) {
+						emit("TOAST", { level: "success", text: "Opened Discord verification/claim modal for " + questName + "." });
+						return false;
+					}
+					if (showWarnToast) emit("TOAST", { level: "warn", text: "Verification required to claim " + questName + ". Click 'Claim Reward'." });
 					return false;
 				}
 				if (err?.status === 429 && attempt === 0) {
@@ -712,19 +715,29 @@
 			}
 		}
 
-		const lastBody = lastErr?.body || {};
-		if (lastErr?.status === 403 || lastBody.code === 10008) {
-			const msg = isOrb
-				? "Completed " + questName + "! Click 'Claim Reward' to claim Orbs in Discord."
-				: "Completed " + questName + "! Click 'Claim Reward' to finish claiming in Discord.";
-			log("CLAIM", msg);
-			if (showWarnToast) emit("TOAST", { level: "warn", text: msg });
-		} else {
-			const detail = lastBody.message || lastErr?.message || lastErr || "unknown error";
-			const msg = "Could not auto-claim " + questName + " (" + detail + "). Click 'Claim Reward' to open in Discord.";
-			log("CLAIM", msg);
-			if (showWarnToast) emit("TOAST", { level: "warn", text: msg });
+		if (allowModalFallback && quest) {
+			const opened = openRewardModalInDiscord(quest);
+			if (opened) {
+				log("CLAIM", "Opened native Discord claim dialog for: " + questName);
+				await sleep(2500);
+				const updated = QuestsStore?.getQuest?.(questId);
+				if (updated?.userStatus?.claimedAt) {
+					log("CLAIMED", "Reward claimed via Discord dialog for: " + questName + "!");
+					emit("QUEST_CLAIMED", { questId, claimedAt: updated.userStatus.claimedAt });
+					emit("TOAST", { level: "success", text: "Claimed reward for " + questName + "!" });
+					return true;
+				}
+				return false;
+			}
 		}
+
+		const lastBody = lastErr?.body || {};
+		const detail = lastBody.message || lastErr?.message || lastErr || "unknown error";
+		const msg = (lastErr?.status === 403 || lastBody.code === 10008)
+			? ("Completed " + questName + "! Click 'Claim Reward' to claim in Discord.")
+			: ("Could not auto-claim " + questName + " (" + detail + "). Click 'Claim Reward' to claim in Discord.");
+		log("CLAIM", msg);
+		if (showWarnToast) emit("TOAST", { level: "warn", text: msg });
 		return false;
 	}
 
@@ -811,12 +824,12 @@
 
 	state.openQuestsInDiscord = (questId = null) => {
 		try {
-			const targetPath = questId ? ("/quests/" + questId) : "/quests";
+			const targetPath = questId ? ("/quest-home#" + questId) : "/quest-home";
 			if (typeof state.mods?.navFn === "function") {
 				state.mods.navFn(targetPath);
 				return true;
 			}
-			if (window.location && window.location.pathname !== targetPath) {
+			if (window.location && !window.location.pathname.includes("/quest-home")) {
 				window.history.pushState({}, "", targetPath);
 				window.dispatchEvent(new PopStateEvent("popstate"));
 			}
@@ -914,7 +927,7 @@
 				log("DONE", "Completed interactive quest: " + cur.questName);
 				emit("QUEST_DONE", { questId: cur.id, secondsDone: cur.secondsNeeded, secondsNeeded: cur.secondsNeeded });
 				if (shouldClaim) {
-					await claimQuestReward(cur.id, cur.questName, cur.claimPlatform, true);
+					await claimQuestReward(cur.id, cur.questName, cur.claimPlatform, true, false, true);
 				}
 				await state.scan();
 				if (shouldChain && !state.stopFlag) {
@@ -998,30 +1011,25 @@
 		const rawQuests = await readRawQuests(state.mods);
 		const quest = rawQuests.find(q => q.id === questId);
 		const info = quest ? normalizeQuest(quest, null) : { questName: questId, claimPlatform: 0 };
-		const rewards = quest?.config?.rewardsConfig?.rewards || [];
-		const isOrb = rewards.some(r => r && r.type === 4);
 
-		if (openOnFail && isOrb) {
-			state.openQuestsInDiscord(questId);
-			const modalOpened = openRewardModalInDiscord(quest);
-			emit("TOAST", { level: "success", text: "Opened Discord claim dialog for " + info.questName + "." });
-			if (!modalOpened) {
-				emit("CLAIM_MANUAL_REQUIRED", { questId });
-			}
-			return false;
+		const ok = await claimQuestReward(questId, info.questName, info.claimPlatform, false, false, false);
+		if (ok) {
+			await state.scan();
+			return true;
 		}
-
-		const ok = await claimQuestReward(questId, info.questName, info.claimPlatform, false, false);
-		await state.scan();
-		if (!ok && openOnFail) {
-			state.openQuestsInDiscord(questId);
+		if (openOnFail && quest) {
 			const modalOpened = openRewardModalInDiscord(quest);
-			emit("TOAST", { level: "success", text: "Opened Discord claim dialog for " + info.questName + "." });
-			if (!modalOpened) {
-				emit("CLAIM_MANUAL_REQUIRED", { questId });
+			if (modalOpened) {
+				emit("TOAST", { level: "success", text: "Opened Discord claim dialog for " + info.questName + "." });
+				await sleep(2200);
+				await state.scan();
+				return false;
 			}
+			state.openQuestsInDiscord(questId);
+			emit("TOAST", { level: "success", text: "Opening Discord Quests for " + info.questName + "..." });
+			emit("CLAIM_MANUAL_REQUIRED", { questId });
 		}
-		return ok;
+		return false;
 	};
 
 	state.stop = () => {
@@ -1603,7 +1611,7 @@
 					}
 
 					if (questFinished && autoClaim && !state.stopFlag && !state.skipFlag) {
-						await claimQuestReward(quest.id, info.questName, info.claimPlatform, true);
+						await claimQuestReward(quest.id, info.questName, info.claimPlatform, true, false, true);
 					}
 				}
 
