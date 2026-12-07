@@ -1,6 +1,7 @@
 using System;
 using System.Linq;
 using System.Threading;
+using System.Threading.Tasks;
 using System.Windows;
 
 namespace DiscordQuestStudio
@@ -20,6 +21,12 @@ namespace DiscordQuestStudio
 					return;
 				}
 				var app = new Application();
+				app.DispatcherUnhandledException += (s, exArgs) =>
+				{
+					exArgs.Handled = true;
+				};
+				AppDomain.CurrentDomain.UnhandledException += (s, exArgs) => { };
+				TaskScheduler.UnobservedTaskException += (s, exArgs) => { exArgs.SetObserved(); };
 				app.Run(new StudioWindow(isSmokeTest));
 			}
 		}

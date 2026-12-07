@@ -9,6 +9,7 @@ using System.Net.Http;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 using System.Windows;
@@ -35,6 +36,9 @@ namespace DiscordQuestStudio
 		public ProgressBar Bar { get; set; }
 		public Button ActionBtn { get; set; }
 		public TextBlock StatusFootText { get; set; }
+		public string LastAppliedState { get; set; }
+		public bool LastAppliedRunning { get; set; }
+		public Brush RestBorderBrush { get; set; }
 	}
 
 	public class ThemePalette
@@ -52,7 +56,7 @@ namespace DiscordQuestStudio
 
 	public class StudioWindow : Window
 	{
-		private const string AppVersion = "3.10.2";
+		private const string AppVersion = "3.11.0";
 		private const string GitHubLatestReleaseApi = "https://api.github.com/repos/thenudasahas2008/DiscordAllQuestCompleter/releases/latest";
 		private const string GitHubReleasesPageUrl = "https://github.com/thenudasahas2008/DiscordAllQuestCompleter/releases/latest";
 		private static readonly HttpClient UpdateHttp = CreateUpdateHttpClient();
@@ -93,11 +97,13 @@ namespace DiscordQuestStudio
 		private readonly Dictionary<string, QuestCardVisual> _questCards = new Dictionary<string, QuestCardVisual>();
 		private readonly Dictionary<string, Border> _moduleBadges = new Dictionary<string, Border>();
 		private readonly Dictionary<string, TextBlock> _moduleBadgeTexts = new Dictionary<string, TextBlock>();
+		private readonly Dictionary<string, Brush> _brushCache = new Dictionary<string, Brush>();
 
 		private bool _isRunning;
 		private bool _isConnecting;
 		private bool _isShuttingDown;
 		private bool _autoStartAttempted;
+		private bool _notReadyRetryPending;
 		private int? _debugPort;
 		private string _channelName = "Detecting Discord...";
 		private string _connectionState = "connecting";
@@ -111,7 +117,7 @@ namespace DiscordQuestStudio
 		private string _latestDownloadUrl;
 		private string _latestReleaseHtmlUrl = GitHubReleasesPageUrl;
 		private TaskCompletionSource<bool> _stopAckTcs;
-		private DispatcherTimer _pingTimer;
+		private CancellationTokenSource _keepaliveCts;
 
 		// UI Elements
 		private TextBlock _connLabel, _connMsg, _channelInfo, _viewTitle;
@@ -191,18 +197,17 @@ namespace DiscordQuestStudio
 			{
 				Loaded += async (s, e) =>
 				{
-					AppendLog("UI", "Discord Quest Studio v" + AppVersion + " ready.");
-					_pingTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(3) };
-					_pingTimer.Tick += async (ps, pe) =>
+					try
 					{
-						if (_cdp.IsOpen && _isRunning && !_isShuttingDown)
-						{
-							try { await _cdp.EvaluateAsync("window.__QSTUDIO__ && window.__QSTUDIO__.ping()", false, 99); } catch { }
-						}
-					};
-					_pingTimer.Start();
-					var unusedUpdateCheck = CheckForUpdatesAsync(true);
-					await ConnectDiscordAsync();
+						AppendLog("UI", "Discord Quest Studio v" + AppVersion + " ready.");
+						StartKeepaliveLoop();
+						var unusedUpdateCheck = CheckForUpdatesAsync(true);
+						await ConnectDiscordAsync();
+					}
+					catch (Exception ex)
+					{
+						AppendLog("ERROR", "Startup error: " + ex.Message);
+					}
 				};
 			}
 		}
@@ -955,19 +960,13 @@ namespace DiscordQuestStudio
 		private void ApplyTheme(int index)
 		{
 			_themeIndex = Math.Max(0, Math.Min(Themes.Length - 1, index));
+			_brushCache.Clear();
 			SaveSettings();
 			UpdateThemeResources();
 			Background = new SolidColorBrush(BgRoot);
 			if (_logoBorder != null)
 			{
 				_logoBorder.Background = new LinearGradientBrush(AccentBlurple, AccentSecondary, 45);
-				_logoBorder.Effect = new DropShadowEffect
-				{
-					Color = AccentBlurple,
-					BlurRadius = 10,
-					ShadowDepth = 0,
-					Opacity = 0.45
-				};
 			}
 			if (_logoCoreMark != null) _logoCoreMark.Fill = new SolidColorBrush(AccentBlurple);
 			if (_btnStartAll != null) _btnStartAll.Background = new LinearGradientBrush(AccentBlurple, AccentSecondary, 0);
@@ -1209,14 +1208,7 @@ namespace DiscordQuestStudio
 				CornerRadius = new CornerRadius(cornerRadius),
 				Background = new LinearGradientBrush(AccentBlurple, AccentSecondary, 45),
 				BorderBrush = new SolidColorBrush(Color.FromArgb(72, 255, 255, 255)),
-				BorderThickness = new Thickness(1),
-				Effect = new DropShadowEffect
-				{
-					Color = AccentBlurple,
-					BlurRadius = 10,
-					ShadowDepth = 0,
-					Opacity = 0.45
-				}
+				BorderThickness = new Thickness(1)
 			};
 
 			var canvas = new Canvas { Width = 24, Height = 24 };
@@ -1412,6 +1404,10 @@ namespace DiscordQuestStudio
 				{ "logs", "Live Engine Console" }
 			};
 			_viewTitle.Text = titles.ContainsKey(key) ? titles[key] : "Quest Studio";
+			if (key == "logs" && _logsScroll != null)
+			{
+				try { _logsScroll.ScrollToEnd(); } catch { }
+			}
 		}
 
 		private void ShowToast(string level, string text)
@@ -1427,7 +1423,12 @@ namespace DiscordQuestStudio
 		{
 			_cdp.OnBridgeEvent += (evtType, payload) =>
 			{
-				Dispatcher.BeginInvoke(new Action(() => HandleBridgeEvent(evtType, payload)));
+				if (_isShuttingDown) return;
+				Dispatcher.BeginInvoke(new Action(() =>
+				{
+					try { HandleBridgeEvent(evtType, payload); }
+					catch (Exception ex) { AppendLog("ERROR", "UI event error: " + ex.Message); }
+				}));
 			};
 
 			_cdp.OnEvalCompleted += (id) =>
@@ -1622,8 +1623,81 @@ namespace DiscordQuestStudio
 			await _cdp.EvaluateAsync("window.__QSTUDIO__ ? window.__QSTUDIO__.skipCurrent() : false", false, 8);
 		}
 
+		private void StartKeepaliveLoop()
+		{
+			if (_keepaliveCts != null)
+			{
+				try { _keepaliveCts.Cancel(); } catch { }
+			}
+			_keepaliveCts = new CancellationTokenSource();
+			var token = _keepaliveCts.Token;
+			Task.Run(async () =>
+			{
+				int tick = 0;
+				while (!token.IsCancellationRequested && !_isShuttingDown)
+				{
+					try
+					{
+						await Task.Delay(3500, token).ConfigureAwait(false);
+					}
+					catch
+					{
+						break;
+					}
+					if (_isShuttingDown || token.IsCancellationRequested) break;
+					tick++;
+					if (_cdp.IsOpen)
+					{
+						if (_isRunning || !string.IsNullOrEmpty(_watchingActivityId))
+						{
+							try { await _cdp.EvaluateAsync("window.__QSTUDIO__ && window.__QSTUDIO__.ping()", false, 99).ConfigureAwait(false); } catch { }
+						}
+					}
+					else if (_connectionState == "error" && !_isConnecting && tick % 3 == 0)
+					{
+						// Gentle background auto-reconnect check if Discord restarted
+						try
+						{
+							var unused = Dispatcher.BeginInvoke(new Action(async () =>
+							{
+								if (_connectionState == "error" && !_isConnecting && !_isShuttingDown)
+								{
+									await ConnectDiscordAsync();
+								}
+							}));
+						}
+						catch { }
+					}
+				}
+			}, token);
+		}
+
+		private Brush GetFrozenBrush(Color c)
+		{
+			string key = c.A + "_" + c.R + "_" + c.G + "_" + c.B;
+			Brush b;
+			if (_brushCache.TryGetValue(key, out b)) return b;
+			var sb = new SolidColorBrush(c);
+			if (sb.CanFreeze) sb.Freeze();
+			_brushCache[key] = sb;
+			return sb;
+		}
+
+		private Brush GetFrozenAccentGradient()
+		{
+			string key = "grad_" + AccentBlurple.R + "_" + AccentBlurple.G + "_" + AccentBlurple.B + "_" + AccentCyan.R + "_" + AccentCyan.G + "_" + AccentCyan.B;
+			Brush b;
+			if (_brushCache.TryGetValue(key, out b)) return b;
+			var lg = new LinearGradientBrush(AccentBlurple, AccentCyan, 0);
+			if (lg.CanFreeze) lg.Freeze();
+			_brushCache[key] = lg;
+			return lg;
+		}
+
 		private async void HandleBridgeEvent(string evtType, Dictionary<string, object> payload)
 		{
+			try
+			{
 			if (evtType == "MODULE_STATUS")
 			{
 				_moduleStatus.Clear();
@@ -1764,12 +1838,28 @@ namespace DiscordQuestStudio
 					onLogin ? "login_required" : "connecting",
 					onLogin ? "Please sign in to your Discord account in the Discord window." : "Discord is loading internal modules..."
 				);
-				await Task.Delay(3000);
-				if (!_isShuttingDown && _cdp.IsOpen) await ScanQuestsAsync();
+				if (!_notReadyRetryPending)
+				{
+					_notReadyRetryPending = true;
+					try
+					{
+						await Task.Delay(3000);
+						if (!_isShuttingDown && _cdp.IsOpen) await ScanQuestsAsync();
+					}
+					finally
+					{
+						_notReadyRetryPending = false;
+					}
+				}
 			}
 			else if (evtType == "LOG")
 			{
 				AppendLog(GetStr(payload, "tag") ?? "INFO", GetStr(payload, "text") ?? "");
+			}
+			}
+			catch (Exception ex)
+			{
+				AppendLog("ERROR", "Event handler error: " + ex.Message);
 			}
 		}
 
@@ -1979,8 +2069,13 @@ namespace DiscordQuestStudio
 				Margin = new Thickness(0, 0, 10, 10)
 			};
 			cardBorder.SetResourceReference(Border.BackgroundProperty, "BrushBgCard");
-			cardBorder.MouseEnter += (s, e) => cardBorder.BorderBrush = new SolidColorBrush(AccentBlurple);
-			cardBorder.MouseLeave += (s, e) => UpdateSingleQuestCard(q);
+			cardBorder.MouseEnter += (s, e) => cardBorder.BorderBrush = GetFrozenBrush(AccentBlurple);
+			cardBorder.MouseLeave += (s, e) =>
+			{
+				QuestCardVisual vRef;
+				if (_questCards.TryGetValue(q.Id, out vRef) && vRef.RestBorderBrush != null)
+					cardBorder.BorderBrush = vRef.RestBorderBrush;
+			};
 
 			var stack = new StackPanel();
 
@@ -2132,6 +2227,13 @@ namespace DiscordQuestStudio
 				? (FormatHumanDuration(rem) + " left")
 				: (q.State == "activity_live" ? "Playing in Discord" : "");
 
+			if (v.LastAppliedState == q.State && v.LastAppliedRunning == _isRunning)
+			{
+				return;
+			}
+			v.LastAppliedState = q.State;
+			v.LastAppliedRunning = _isRunning;
+
 			Color stColor;
 			string stLabel = (q.State ?? "ready").ToUpperInvariant();
 			switch (q.State)
@@ -2147,72 +2249,73 @@ namespace DiscordQuestStudio
 				default: stColor = TextPrimary; break;
 			}
 			v.StateText.Text = stLabel;
-			v.StateText.Foreground = new SolidColorBrush(stColor);
-			v.StatePill.Background = new SolidColorBrush(Color.FromArgb(30, stColor.R, stColor.G, stColor.B));
-			v.CardBorder.BorderBrush = new SolidColorBrush((q.State == "running" || q.State == "activity_live") ? AccentBlurple : (q.State == "completed" || q.State == "claimed" ? Color.FromArgb(80, 34, 197, 94) : BorderSubtle));
+			v.StateText.Foreground = GetFrozenBrush(stColor);
+			v.StatePill.Background = GetFrozenBrush(Color.FromArgb(30, stColor.R, stColor.G, stColor.B));
+			v.RestBorderBrush = GetFrozenBrush((q.State == "running" || q.State == "activity_live") ? AccentBlurple : (q.State == "completed" || q.State == "claimed" ? Color.FromArgb(80, 34, 197, 94) : BorderSubtle));
+			v.CardBorder.BorderBrush = v.RestBorderBrush;
 			v.Bar.Foreground = (q.State == "claimed" || q.State == "completed")
-				? (Brush)new SolidColorBrush(AccentGreen)
-				: new LinearGradientBrush(AccentBlurple, AccentCyan, 0);
+				? GetFrozenBrush(AccentGreen)
+				: GetFrozenAccentGradient();
 
 			if (q.State == "claimed")
 			{
 				v.ActionBtn.Visibility = Visibility.Collapsed;
 				v.StatusFootText.Text = "Reward Claimed ✓";
-				v.StatusFootText.Foreground = new SolidColorBrush(AccentGreen);
+				v.StatusFootText.Foreground = GetFrozenBrush(AccentGreen);
 			}
 			else if (q.State == "completed")
 			{
 				v.ActionBtn.Content = "Claim Reward";
-				v.ActionBtn.Background = new SolidColorBrush(AccentGreen);
+				v.ActionBtn.Background = GetFrozenBrush(AccentGreen);
 				v.ActionBtn.Visibility = Visibility.Visible;
 				v.StatusFootText.Text = "Ready to claim";
-				v.StatusFootText.Foreground = new SolidColorBrush(AccentGreen);
+				v.StatusFootText.Foreground = GetFrozenBrush(AccentGreen);
 			}
 			else if (q.State == "running")
 			{
 				v.ActionBtn.Content = "Skip";
-				v.ActionBtn.Background = new SolidColorBrush(Color.FromRgb(40, 48, 72));
+				v.ActionBtn.Background = GetFrozenBrush(Color.FromRgb(40, 48, 72));
 				v.ActionBtn.Visibility = Visibility.Visible;
 				v.StatusFootText.Text = "Running live...";
-				v.StatusFootText.Foreground = new SolidColorBrush(Color.FromRgb(165, 180, 252));
+				v.StatusFootText.Foreground = GetFrozenBrush(Color.FromRgb(165, 180, 252));
 			}
 			else if (q.State == "activity_live")
 			{
 				v.ActionBtn.Content = "Re-Launch";
-				v.ActionBtn.Background = new SolidColorBrush(AccentPurple);
+				v.ActionBtn.Background = GetFrozenBrush(AccentPurple);
 				v.ActionBtn.Visibility = Visibility.Visible;
 				v.StatusFootText.Text = "Complete task in Discord to claim";
-				v.StatusFootText.Foreground = new SolidColorBrush(Color.FromRgb(216, 180, 254));
+				v.StatusFootText.Foreground = GetFrozenBrush(Color.FromRgb(216, 180, 254));
 			}
 			else if (q.State == "interactive" && !q.Expired && !_isRunning)
 			{
 				v.ActionBtn.Content = "Launch Quest";
-				v.ActionBtn.Background = new SolidColorBrush(AccentPurple);
+				v.ActionBtn.Background = GetFrozenBrush(AccentPurple);
 				v.ActionBtn.Visibility = Visibility.Visible;
 				v.StatusFootText.Text = q.ExpiresAt != null ? ("Ends " + FormatDateShort(q.ExpiresAt)) : "Interactive Activity";
-				v.StatusFootText.Foreground = new SolidColorBrush(TextMuted);
+				v.StatusFootText.Foreground = GetFrozenBrush(TextMuted);
 			}
 			else if (!q.Expired && q.Supported && !_isRunning)
 			{
 				v.ActionBtn.Content = "Run Quest";
-				v.ActionBtn.Background = new SolidColorBrush(AccentBlurple);
+				v.ActionBtn.Background = GetFrozenBrush(AccentBlurple);
 				v.ActionBtn.Visibility = Visibility.Visible;
 				v.StatusFootText.Text = q.ExpiresAt != null ? ("Ends " + FormatDateShort(q.ExpiresAt)) : "";
-				v.StatusFootText.Foreground = new SolidColorBrush(TextMuted);
+				v.StatusFootText.Foreground = GetFrozenBrush(TextMuted);
 			}
 			else if (!q.Expired && !q.Supported)
 			{
 				v.ActionBtn.Content = "Open in Discord";
-				v.ActionBtn.Background = new SolidColorBrush(Color.FromRgb(40, 48, 72));
+				v.ActionBtn.Background = GetFrozenBrush(Color.FromRgb(40, 48, 72));
 				v.ActionBtn.Visibility = Visibility.Visible;
 				v.StatusFootText.Text = q.ExpiresAt != null ? ("Ends " + FormatDateShort(q.ExpiresAt)) : "External requirement";
-				v.StatusFootText.Foreground = new SolidColorBrush(TextMuted);
+				v.StatusFootText.Foreground = GetFrozenBrush(TextMuted);
 			}
 			else
 			{
 				v.ActionBtn.Visibility = Visibility.Collapsed;
 				v.StatusFootText.Text = q.Expired ? "Expired" : "";
-				v.StatusFootText.Foreground = new SolidColorBrush(TextMuted);
+				v.StatusFootText.Foreground = GetFrozenBrush(TextMuted);
 			}
 		}
 
@@ -2234,13 +2337,13 @@ namespace DiscordQuestStudio
 			else if (tag == "WATCH" || tag == "GAME" || tag == "STREAM" || tag == "ACTIVITY" || tag == "CLAIM") tagColor = Color.FromRgb(165, 180, 252);
 
 			var sp = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 1, 0, 1) };
-			sp.Children.Add(new TextBlock { Text = DateTime.Now.ToString("HH:mm:ss") + " ", FontFamily = new FontFamily("Consolas"), FontSize = 12, Foreground = new SolidColorBrush(Color.FromRgb(100, 116, 139)) });
-			sp.Children.Add(new TextBlock { Text = "[" + tag + "] ", FontFamily = new FontFamily("Consolas"), FontSize = 12, FontWeight = FontWeights.Bold, Foreground = new SolidColorBrush(tagColor) });
-			sp.Children.Add(new TextBlock { Text = text, FontFamily = new FontFamily("Consolas"), FontSize = 12, Foreground = new SolidColorBrush(TextPrimary), TextWrapping = TextWrapping.Wrap });
+			sp.Children.Add(new TextBlock { Text = DateTime.Now.ToString("HH:mm:ss") + " ", FontFamily = new FontFamily("Consolas"), FontSize = 12, Foreground = GetFrozenBrush(Color.FromRgb(100, 116, 139)) });
+			sp.Children.Add(new TextBlock { Text = "[" + tag + "] ", FontFamily = new FontFamily("Consolas"), FontSize = 12, FontWeight = FontWeights.Bold, Foreground = GetFrozenBrush(tagColor) });
+			sp.Children.Add(new TextBlock { Text = text, FontFamily = new FontFamily("Consolas"), FontSize = 12, Foreground = GetFrozenBrush(TextPrimary), TextWrapping = TextWrapping.Wrap });
 
 			_logsStack.Children.Add(sp);
-			while (_logsStack.Children.Count > 250) _logsStack.Children.RemoveAt(0);
-			_logsScroll.ScrollToEnd();
+			while (_logsStack.Children.Count > 150) _logsStack.Children.RemoveAt(0);
+			if (_currentView == "logs") _logsScroll.ScrollToEnd();
 		}
 
 		private static HttpClient CreateUpdateHttpClient()
@@ -2373,7 +2476,7 @@ namespace DiscordQuestStudio
 				if (canReplaceInPlace)
 				{
 					_updateStatusText.Text = "Applying update and restarting...";
-					if (_pingTimer != null) _pingTimer.Stop();
+					try { if (_keepaliveCts != null) _keepaliveCts.Cancel(); } catch { }
 					await StopQuestsAsync();
 					_cdp.Dispose();
 
@@ -2423,7 +2526,7 @@ namespace DiscordQuestStudio
 		{
 			if (_isShuttingDown) return;
 			_isShuttingDown = true;
-			if (_pingTimer != null) _pingTimer.Stop();
+			try { if (_keepaliveCts != null) _keepaliveCts.Cancel(); } catch { }
 			if (_cdp.IsOpen)
 			{
 				e.Cancel = true;

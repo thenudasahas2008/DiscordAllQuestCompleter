@@ -821,7 +821,7 @@ namespace DiscordQuestStudio
 						{
 							FileName = exe,
 							WorkingDirectory = Path.GetDirectoryName(exe),
-							Arguments = "--remote-debugging-port=" + port + " --remote-allow-origins=* --disable-backgrounding-occluded-windows",
+							Arguments = "--remote-debugging-port=" + port + " --remote-allow-origins=* --disable-backgrounding-occluded-windows --disable-renderer-backgrounding",
 							UseShellExecute = false
 						});
 					}
@@ -861,7 +861,7 @@ namespace DiscordQuestStudio
 					{
 						FileName = launcher.Item1,
 						WorkingDirectory = Path.GetDirectoryName(launcher.Item1),
-						Arguments = "--processStart " + launcher.Item2 + " --process-start-args=\"--remote-debugging-port=" + port + " --remote-allow-origins=* --disable-backgrounding-occluded-windows\"",
+						Arguments = "--processStart " + launcher.Item2 + " --process-start-args=\"--remote-debugging-port=" + port + " --remote-allow-origins=* --disable-backgrounding-occluded-windows --disable-renderer-backgrounding\"",
 						UseShellExecute = false
 					});
 				}

@@ -1,6 +1,6 @@
 # Discord Quest Studio
 
-A fast, lightweight native Windows desktop application (`DiscordQuestStudio.exe`, ~190 KB) that connects cleanly to your Discord Desktop client, tracks active **Discord Quests** in real time, and completes eligible quests automatically in the background while keeping your account session safe.
+A fast, lightweight native Windows desktop application (`DiscordQuestStudio.exe`, ~205 KB) that connects cleanly to your Discord Desktop client, tracks active **Discord Quests** in real time, and completes eligible quests automatically in the background while keeping your account session safe.
 
 ---
 
@@ -8,7 +8,7 @@ A fast, lightweight native Windows desktop application (`DiscordQuestStudio.exe`
 
 Click below to download the latest standalone Windows app (no Node.js, coding, or installation required):
 
-### 👉 [Download DiscordQuestStudio.exe (v3.10.2 Latest)](https://github.com/thenudasahas2008/DiscordAllQuestCompleter/releases/latest/download/DiscordQuestStudio.exe)
+### 👉 [Download DiscordQuestStudio.exe (v3.11.0 Latest)](https://github.com/thenudasahas2008/DiscordAllQuestCompleter/releases/latest/download/DiscordQuestStudio.exe)
 
 *(Or visit the [Releases Page](https://github.com/thenudasahas2008/DiscordAllQuestCompleter/releases/latest) and download from **Assets**.)*
 

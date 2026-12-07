@@ -2,7 +2,12 @@
 	const PREFIX = "__QSTUDIO__";
 	const emit = (type, payload = {}) => {
 		try {
-			console.log(PREFIX + JSON.stringify({ type, payload, ts: Date.now() }));
+			const serialized = JSON.stringify({ type, payload, ts: Date.now() });
+			if (typeof window.__qstudioEmit === "function") {
+				window.__qstudioEmit(serialized);
+				return;
+			}
+			console.log(PREFIX + serialized);
 		} catch (_) {}
 	};
 
@@ -278,15 +283,19 @@
 			);
 		} catch (_) {}
 
-		let claimRes = { value: null, mode: "missing" };
+		const cache = window.__QSTUDIO_MODCACHE__ = window.__QSTUDIO_MODCACHE__ || {};
+
+		let claimRes = cache.claimFn ? { value: cache.claimFn, mode: "cached" } : { value: null, mode: "missing" };
 		try {
 			const isClaimFn = v => typeof v === "function" && Function.prototype.toString.call(v).includes("QUESTS_CLAIM_REWARD_BEGIN");
-			claimRes = findExport(
-				modules,
-				m => (typeof m?.exports?.UA === "function" && isClaimFn(m.exports.UA)) ? m.exports.UA : null,
-				isClaimFn,
-				null
-			);
+			if (!claimRes.value) {
+				claimRes = findExport(
+					modules,
+					m => (typeof m?.exports?.UA === "function" && isClaimFn(m.exports.UA)) ? m.exports.UA : null,
+					isClaimFn,
+					null
+				);
+			}
 			if (!claimRes.value && wpRequire.m) {
 				for (const id of Object.keys(wpRequire.m)) {
 					try {
@@ -308,9 +317,10 @@
 					} catch (_) {}
 				}
 			}
+			if (claimRes.value) cache.claimFn = claimRes.value;
 		} catch (_) {}
 
-		let claimModals = null;
+		let claimModals = cache.claimModals || null;
 		try {
 			const findModalsFromExp = (exp) => {
 				if (!exp || exp.messagesLoader || typeof exp !== "object") return null;
@@ -330,7 +340,7 @@
 				}
 				return (out.orbs || out.collectible || out.inGame || out.generic) ? out : null;
 			};
-			if (wpRequire.m) {
+			if (!claimModals && wpRequire.m) {
 				for (const id of Object.keys(wpRequire.m)) {
 					try {
 						const mSrc = wpRequire.m[id]?.toString?.() || "";
@@ -340,6 +350,7 @@
 					} catch (_) {}
 				}
 			}
+			if (claimModals) cache.claimModals = claimModals;
 		} catch (_) {}
 
 		const status = {
@@ -552,17 +563,20 @@
 
 	const sleep = (ms) => new Promise(resolve => {
 		let settled = false;
+		const cleanupFn = () => {
+			clearTimeout(timer);
+			done();
+		};
 		const done = () => {
 			if (!settled) {
 				settled = true;
+				const idx = state.cleanups.indexOf(cleanupFn);
+				if (idx >= 0) state.cleanups.splice(idx, 1);
 				resolve();
 			}
 		};
 		const timer = setTimeout(done, ms);
-		state.cleanups.push(() => {
-			clearTimeout(timer);
-			done();
-		});
+		state.cleanups.push(cleanupFn);
 	});
 
 	function log(tag, text) {
@@ -1301,11 +1315,18 @@
 
 					} else if (taskName === "PLAY_ON_DESKTOP" && isApp && RunningGameStore) {
 						try {
-							let appData = null;
-							if (applicationId) {
-								const res = await api.get({ url: "/applications/public?application_ids=" + applicationId });
-								appData = res.body?.[0] ?? null;
+							if (!applicationId) {
+								log("ERROR", "Missing applicationId for desktop quest: " + info.questName);
+								continue;
 							}
+							let appData = null;
+							try {
+								const res = await Promise.race([
+									api.get({ url: "/applications/public?application_ids=" + applicationId }),
+									new Promise((_, rej) => setTimeout(() => rej(new Error("timeout")), 10000))
+								]);
+								appData = res?.body?.[0] ?? null;
+							} catch (_) {}
 							if (state.stopFlag || state.skipFlag) continue;
 							const appName = appData?.name || info.applicationName || info.questName;
 							const exeName = appData?.executables?.find(x => x.os === "win32")?.name?.replace(">", "")
@@ -1336,9 +1357,12 @@
 
 								const origRgs = window.__QSTUDIO_ORIG__.getRunningGames || RunningGameStore.getRunningGames;
 								const origForPid = window.__QSTUDIO_ORIG__.getGameForPID || RunningGameStore.getGameForPID;
-								const realGames = origRgs.call(RunningGameStore) || [];
+								const rawReal = origRgs.call(RunningGameStore);
+								const realGames = Array.isArray(rawReal) ? rawReal : [];
 								const fakeGames = [fakeGame];
 								let cleaned = false;
+								let lastBeatAt = Date.now();
+								let failStreak = 0;
 
 								state.activeFakeGame = fakeGame;
 								RunningGameStore.getRunningGames = () => fakeGames;
@@ -1348,13 +1372,16 @@
 								const cleanupGame = () => {
 									if (cleaned) return;
 									cleaned = true;
+									clearInterval(hbWatchdog);
 									ticker.stop();
 									RunningGameStore.getRunningGames = origRgs;
 									RunningGameStore.getGameForPID = origForPid;
-									const currentReal = origRgs.call(RunningGameStore) || [];
+									const rawCur = origRgs.call(RunningGameStore);
+									const currentReal = Array.isArray(rawCur) ? rawCur : [];
 									FluxDispatcher.dispatch({ type: "RUNNING_GAMES_CHANGE", removed: [fakeGame], added: currentReal, games: currentReal });
 									state.activeFakeGame = null;
 									FluxDispatcher.unsubscribe("QUESTS_SEND_HEARTBEAT_SUCCESS", onHeartbeat);
+									FluxDispatcher.unsubscribe("QUESTS_SEND_HEARTBEAT_FAILURE", onHeartbeatFail);
 									resolve();
 								};
 
@@ -1364,6 +1391,8 @@
 										return;
 									}
 									if (data.questId && data.questId !== quest.id) return;
+									lastBeatAt = Date.now();
+									failStreak = 0;
 									const rawVal = data?.userStatus?.progress?.PLAY_ON_DESKTOP?.value
 										?? data?.userStatus?.streamProgressSeconds
 										?? QuestsStore?.getQuest?.(quest.id)?.userStatus?.progress?.PLAY_ON_DESKTOP?.value
@@ -1386,8 +1415,41 @@
 									}
 								};
 
+								const onHeartbeatFail = (data) => {
+									if (data?.questId && data.questId !== quest.id) return;
+									failStreak += 1;
+									log("WARN", "Heartbeat failed for " + info.questName + " (attempt " + failStreak + "); keeping simulation active...");
+									if (failStreak >= 5) {
+										log("ERROR", "Too many consecutive heartbeat failures for " + info.questName + "; moving on.");
+										cleanupGame();
+									}
+								};
+
+								const hbWatchdog = setInterval(() => {
+									if (cleaned || state.stopFlag || state.skipFlag) {
+										cleanupGame();
+										return;
+									}
+									const latestQ = QuestsStore?.getQuest?.(quest.id);
+									if (latestQ?.userStatus?.completedAt != null) {
+										questFinished = true;
+										log("DONE", "Completed: " + info.questName);
+										emit("QUEST_DONE", { questId: quest.id, secondsDone: secondsNeeded, secondsNeeded });
+										cleanupGame();
+										return;
+									}
+									if (Date.now() - lastBeatAt > 75000) {
+										lastBeatAt = Date.now();
+										RunningGameStore.getRunningGames = () => fakeGames;
+										RunningGameStore.getGameForPID = (p) => fakeGames.find(x => x.pid === p);
+										FluxDispatcher.dispatch({ type: "RUNNING_GAMES_CHANGE", removed: [], added: [fakeGame], games: fakeGames });
+										log("GAME", "Re-syncing game heartbeat for " + info.questName + "...");
+									}
+								}, 15000);
+
 								state.cleanups.push(cleanupGame);
 								FluxDispatcher.subscribe("QUESTS_SEND_HEARTBEAT_SUCCESS", onHeartbeat);
+								FluxDispatcher.subscribe("QUESTS_SEND_HEARTBEAT_FAILURE", onHeartbeatFail);
 								log("GAME", "Simulating " + appName + " for " + info.questName + "...");
 							});
 						} catch (e) {
@@ -1406,11 +1468,13 @@
 
 							const origStream = window.__QSTUDIO_ORIG__.getStreamerActiveStreamMetadata || ApplicationStreamingStore.getStreamerActiveStreamMetadata;
 							let cleaned = false;
+							let lastBeatAt = Date.now();
 							ApplicationStreamingStore.getStreamerActiveStreamMetadata = () => ({ id: applicationId, pid, sourceName: null });
 
 							const cleanupStream = () => {
 								if (cleaned) return;
 								cleaned = true;
+								clearInterval(streamWatchdog);
 								ticker.stop();
 								ApplicationStreamingStore.getStreamerActiveStreamMetadata = origStream;
 								FluxDispatcher.unsubscribe("QUESTS_SEND_HEARTBEAT_SUCCESS", onHeartbeat);
@@ -1423,6 +1487,7 @@
 									return;
 								}
 								if (data.questId && data.questId !== quest.id) return;
+								lastBeatAt = Date.now();
 								const rawVal = data?.userStatus?.progress?.STREAM_ON_DESKTOP?.value
 									?? data?.userStatus?.streamProgressSeconds
 									?? QuestsStore?.getQuest?.(quest.id)?.userStatus?.progress?.STREAM_ON_DESKTOP?.value
@@ -1445,6 +1510,25 @@
 								}
 							};
 
+							const streamWatchdog = setInterval(() => {
+								if (cleaned || state.stopFlag || state.skipFlag) {
+									cleanupStream();
+									return;
+								}
+								const latestQ = QuestsStore?.getQuest?.(quest.id);
+								if (latestQ?.userStatus?.completedAt != null) {
+									questFinished = true;
+									log("DONE", "Completed: " + info.questName);
+									emit("QUEST_DONE", { questId: quest.id, secondsDone: secondsNeeded, secondsNeeded });
+									cleanupStream();
+									return;
+								}
+								if (Date.now() - lastBeatAt > 75000) {
+									lastBeatAt = Date.now();
+									log("STREAM", "Waiting for stream heartbeat (make sure you are streaming any window in VC with 1+ other person).");
+								}
+							}, 15000);
+
 							state.cleanups.push(cleanupStream);
 							FluxDispatcher.subscribe("QUESTS_SEND_HEARTBEAT_SUCCESS", onHeartbeat);
 							log("STREAM", "Spoofing stream for " + info.questName + " (stream any window in VC with 1+ person).");
@@ -1462,6 +1546,7 @@
 
 						const streamKey = "call:" + channelId + ":1";
 						const ticker = startLiveTicker(quest.id, secondsDone, secondsNeeded);
+						let actErrors = 0;
 
 						while (!state.stopFlag && !state.skipFlag) {
 							try {
@@ -1471,6 +1556,7 @@
 									url: "/quests/" + quest.id + "/heartbeat",
 									body: hbBody
 								});
+								actErrors = 0;
 								const rawAct = res.body?.progress?.PLAY_ACTIVITY?.value ?? res.body?.user_status?.progress?.PLAY_ACTIVITY?.value ?? 0;
 								const progress = Math.floor(Number(rawAct) || 0);
 								const isDone = (res.body?.completed_at ?? res.body?.user_status?.completed_at) != null || progress >= secondsNeeded;
@@ -1495,8 +1581,18 @@
 									break;
 								}
 							} catch (e) {
-								log("ERROR", "Activity heartbeat failed for " + info.questName + ": " + (e?.message ?? e));
-								break;
+								if (e?.status === 429) {
+									const waitSec = Math.max(5, Number(e?.body?.retry_after || 10));
+									log("WAIT", "Activity rate-limited, pausing " + waitSec + "s...");
+									await sleep(waitSec * 1000);
+									continue;
+								}
+								actErrors += 1;
+								log("WARN", "Activity heartbeat error (" + actErrors + "): " + (e?.message ?? e));
+								if (actErrors >= 3) {
+									log("ERROR", "Activity heartbeat failed repeatedly for " + info.questName);
+									break;
+								}
 							}
 							await sleep(20000);
 						}
