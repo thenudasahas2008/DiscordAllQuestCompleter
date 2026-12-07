@@ -11,7 +11,11 @@ namespace DiscordQuestStudio
 		public string RewardName { get; set; }
 		public int ClaimPlatform { get; set; }
 		public string TaskName { get; set; }
+		public string TaskTitle { get; set; }
+		public string TaskDescription { get; set; }
 		public bool Supported { get; set; }
+		public bool Interactive { get; set; }
+		public bool IsStepTask { get; set; }
 		public int SecondsNeeded { get; set; }
 		public int SecondsDone { get; set; }
 		public string EnrolledAt { get; set; }
@@ -27,6 +31,7 @@ namespace DiscordQuestStudio
 		public bool AutoStart { get; set; }
 		public bool AutoEnroll { get; set; }
 		public bool AutoClaim { get; set; }
+		public bool AutoLaunchActivities { get; set; }
 		public List<string> EnabledTasks { get; set; }
 
 		public RunnerOptions()
@@ -34,13 +39,15 @@ namespace DiscordQuestStudio
 			AutoStart = true;
 			AutoEnroll = true;
 			AutoClaim = true;
+			AutoLaunchActivities = true;
 			EnabledTasks = new List<string>
 			{
 				"WATCH_VIDEO",
 				"WATCH_VIDEO_ON_MOBILE",
 				"PLAY_ON_DESKTOP",
 				"STREAM_ON_DESKTOP",
-				"PLAY_ACTIVITY"
+				"PLAY_ACTIVITY",
+				"ACHIEVEMENT_IN_ACTIVITY"
 			};
 		}
 	}

@@ -18,6 +18,37 @@
 		"PLAY_ACTIVITY"
 	];
 
+	const INTERACTIVE_TASKS = [
+		"ACHIEVEMENT_IN_ACTIVITY"
+	];
+
+	const ACHIEVEMENT_TASKS = [
+		"ACHIEVEMENT_IN_ACTIVITY",
+		"ACHIEVEMENT_IN_GAME",
+		"ACHIEVEMENT_IN_PLATFORM"
+	];
+
+	const CONSOLE_TASKS = [
+		"PLAY_ON_XBOX",
+		"PLAY_ON_PLAYSTATION"
+	];
+
+	const TASK_PRIORITY_LIST = [
+		...SUPPORTED_TASKS,
+		...INTERACTIVE_TASKS,
+		...ACHIEVEMENT_TASKS,
+		...CONSOLE_TASKS
+	];
+
+	function hasOwnFn(obj, name) {
+		try {
+			const d = Object.getOwnPropertyDescriptor(obj, name) || Object.getOwnPropertyDescriptor(Object.getPrototypeOf(obj) || {}, name);
+			return !!(d && typeof d.value === "function");
+		} catch (_) {
+			return false;
+		}
+	}
+
 	function safeProps(obj) {
 		try {
 			const own = Object.keys(obj);
@@ -39,13 +70,14 @@
 		for (const mod of modules) {
 			const exp = mod && mod.exports;
 			if (!exp || (typeof exp !== "object" && typeof exp !== "function")) continue;
+			if (exp.messagesLoader) continue;
 			try {
 				if (sigCheck(exp)) return { value: exp, mode: "signature" };
 			} catch (_) {}
 			try {
 				for (const key of Object.keys(exp)) {
 					const val = exp[key];
-					if (val && (typeof val === "object" || typeof val === "function")) {
+					if (val && !val.messagesLoader && (typeof val === "object" || typeof val === "function")) {
 						try {
 							if (sigCheck(val)) return { value: val, mode: "signature" };
 						} catch (_) {}
@@ -221,6 +253,31 @@
 			}
 		}
 
+		const gameActionsRes = findExport(
+			modules,
+			() => null,
+			v => typeof v === "object" && hasOwnFn(v, "launch") && hasOwnFn(v, "launchGame") && hasOwnFn(v, "deleteEntry"),
+			null
+		);
+
+		const navRes = findExport(
+			modules,
+			() => null,
+			v => typeof v === "function" && Function.prototype.toString.call(v).includes("transitionTo - Transitioning to"),
+			null
+		);
+
+		let enrollRes = { value: null, mode: "missing" };
+		try {
+			const isEnrollFn = v => typeof v === "function" && Function.prototype.toString.call(v).includes("QUESTS_ENROLL_BEGIN");
+			enrollRes = findExport(
+				modules,
+				m => (typeof m?.exports?.Oy === "function" && isEnrollFn(m.exports.Oy)) ? m.exports.Oy : null,
+				isEnrollFn,
+				null
+			);
+		} catch (_) {}
+
 		let claimRes = { value: null, mode: "missing" };
 		try {
 			const isClaimFn = v => typeof v === "function" && Function.prototype.toString.call(v).includes("QUESTS_CLAIM_REWARD_BEGIN");
@@ -260,7 +317,8 @@
 			RunningGameStore: gameRes.mode,
 			ApplicationStreamingStore: streamRes.mode,
 			ChannelStore: channelRes.mode,
-			GuildChannelStore: guildChannelRes.mode
+			GuildChannelStore: guildChannelRes.mode,
+			GamesActionCreators: gameActionsRes.mode
 		};
 
 		const ready = Boolean((questsRes.value || apiRes.value) && apiRes.value && dispatcherRes.value);
@@ -276,6 +334,9 @@
 				ApplicationStreamingStore: streamRes.value,
 				ChannelStore: channelRes.value,
 				GuildChannelStore: guildChannelRes.value,
+				GamesActionCreators: gameActionsRes.value,
+				navFn: navRes.value,
+				enrollFn: enrollRes.value,
 				claimFn: claimRes.value
 			}
 		};
@@ -320,7 +381,7 @@
 		const taskConfig = getTaskConfig(quest);
 		const tasks = taskConfig?.tasks ?? {};
 		const taskKeys = Object.keys(tasks);
-		const taskName = SUPPORTED_TASKS.find(t => tasks[t] != null) ?? taskKeys[0] ?? "UNKNOWN";
+		const taskName = TASK_PRIORITY_LIST.find(t => tasks[t] != null) ?? taskKeys[0] ?? "UNKNOWN";
 		const taskData = tasks[taskName] ?? {};
 		const secondsNeeded = Number(taskData.target ?? 0);
 		const userStatus = quest?.userStatus ?? quest?.user_status ?? {};
@@ -332,14 +393,20 @@
 		const expiresAt = quest?.config?.expiresAt ?? quest?.config?.expires_at ?? null;
 		const expired = expiresAt ? new Date(expiresAt).getTime() <= Date.now() : false;
 		const supported = SUPPORTED_TASKS.includes(taskName);
+		const interactive = INTERACTIVE_TASKS.includes(taskName);
+		const isStepTask = ACHIEVEMENT_TASKS.includes(taskName);
+		const taskTitle = taskData?.messages?.taskTitle ?? taskData?.messages?.task_title ?? "";
+		const taskDescription = taskData?.messages?.taskDescription ?? taskData?.messages?.task_description ?? "";
 
-		let state = "ready";
-		if (claimedAt) state = "claimed";
-		else if (completedAt) state = "completed";
-		else if (expired) state = "expired";
-		else if (!supported) state = "unsupported";
-		else if (activeQuestId && quest.id === activeQuestId) state = "running";
-		else if (enrolledAt) state = "enrolled";
+		let st = "ready";
+		if (claimedAt) st = "claimed";
+		else if (completedAt) st = "completed";
+		else if (expired) st = "expired";
+		else if (activeQuestId && quest.id === activeQuestId) st = "running";
+		else if (state?.watchingActivityId && quest.id === state.watchingActivityId) st = "activity_live";
+		else if (!supported && interactive) st = "interactive";
+		else if (!supported) st = "unsupported";
+		else if (enrolledAt) st = "enrolled";
 
 		return {
 			id: quest.id,
@@ -349,7 +416,11 @@
 			rewardName: extractRewardName(quest),
 			claimPlatform: extractClaimPlatform(quest),
 			taskName,
+			taskTitle,
+			taskDescription,
 			supported,
+			interactive,
+			isStepTask,
 			secondsNeeded,
 			secondsDone: completedAt ? secondsNeeded : secondsDone,
 			enrolledAt,
@@ -357,7 +428,7 @@
 			claimedAt,
 			expiresAt,
 			expired,
-			state
+			state: st
 		};
 	}
 
@@ -395,7 +466,11 @@
 		moduleCount: 0,
 		lastAppPing: Date.now(),
 		watchdogTimer: null,
-		subscribedClaimSync: false
+		subscribedClaimSync: false,
+		watchingActivityId: null,
+		activityWatchCleanup: null,
+		watchingAutoChain: false,
+		watchingAutoClaim: true
 	};
 	window.__QSTUDIO__ = state;
 	window.__QSTUDIO_ORIG__ = window.__QSTUDIO_ORIG__ || {};
@@ -606,13 +681,237 @@
 		return false;
 	}
 
-	state.openQuestsInDiscord = () => {
+	async function ensureEnrolled(quest, mods, autoEnroll = true) {
+		const QuestsStore = mods?.QuestsStore;
+		const api = mods?.api;
+		let current = QuestsStore?.getQuest?.(quest.id) || quest;
+		let info = normalizeQuest(current, state.activeQuestId);
+		if (info.enrolledAt) {
+			return { quest: current, info, enrolled: true };
+		}
+		if (!autoEnroll) {
+			return { quest: current, info, enrolled: false };
+		}
+		log("ENROLL", "Accepting quest: " + info.questName);
 		try {
-			if (window.location && !window.location.pathname.includes("/quests")) {
-				window.history.pushState({}, "", "/quests");
+			let enrollBody = null;
+			if (typeof mods?.enrollFn === "function") {
+				const r = await mods.enrollFn(current.id, { questContent: 11 });
+				enrollBody = r?.userStatus ?? null;
+			} else if (api) {
+				const r = await api.post({
+					url: "/quests/" + current.id + "/enroll",
+					body: { location: 11, is_targeted: false, metadata_raw: null }
+				});
+				enrollBody = r?.body ?? null;
+			}
+			await sleep(1200);
+			if (state.stopFlag) return { quest: current, info, enrolled: false };
+			const refreshed = QuestsStore?.getQuest?.(current.id);
+			if (refreshed) {
+				current = refreshed;
+			} else if (enrollBody) {
+				current = { ...current, userStatus: enrollBody };
+			}
+			info = normalizeQuest(current, state.activeQuestId);
+			return { quest: current, info, enrolled: true };
+		} catch (err) {
+			log("ERROR", "Enroll failed for " + info.questName + ": " + (err?.message ?? err));
+			return { quest: current, info, enrolled: false };
+		}
+	}
+
+	function stopActivityWatcher(emitUpdate = true) {
+		if (typeof state.activityWatchCleanup === "function") {
+			try { state.activityWatchCleanup(); } catch (_) {}
+		}
+		state.activityWatchCleanup = null;
+		const hadWatch = state.watchingActivityId != null;
+		state.watchingActivityId = null;
+		state.watchingAutoChain = false;
+		if (emitUpdate && hadWatch) {
+			emit("STATE", { running: state.running, activeQuestId: state.activeQuestId, watchingActivityId: null });
+		}
+	}
+
+	state.openQuestsInDiscord = (questId = null) => {
+		try {
+			const targetPath = questId ? ("/quests/" + questId) : "/quests";
+			if (typeof state.mods?.navFn === "function") {
+				state.mods.navFn(targetPath);
+				return true;
+			}
+			if (window.location && window.location.pathname !== targetPath) {
+				window.history.pushState({}, "", targetPath);
 				window.dispatchEvent(new PopStateEvent("popstate"));
 			}
 		} catch (_) {}
+		return true;
+	};
+
+	state.launchActivityQuest = async (questId, autoChain = false, options = {}) => {
+		if (!state.mods) {
+			const scanRes = await state.scan();
+			if (!scanRes.ready) return false;
+		}
+		const mods = state.mods;
+		const rawQuests = await readRawQuests(mods);
+		let quest = rawQuests.find(q => q.id === questId);
+		if (!quest) {
+			log("ERROR", "Quest not found: " + questId);
+			return false;
+		}
+		let info = normalizeQuest(quest, null);
+		if (info.completedAt) {
+			if (!info.claimedAt) {
+				await claimQuestReward(info.id, info.questName, info.claimPlatform, false);
+				await state.scan();
+			}
+			return true;
+		}
+
+		stopActivityWatcher(false);
+
+		const enrolled = await ensureEnrolled(quest, mods, options.autoEnroll !== false);
+		if (!enrolled.enrolled) return false;
+		quest = enrolled.quest;
+		info = enrolled.info;
+
+		let launched = false;
+		if (info.applicationId && typeof mods?.GamesActionCreators?.launch === "function") {
+			try {
+				log("ACTIVITY", "Launching Discord Activity for " + info.questName + "...");
+				const res = await mods.GamesActionCreators.launch({
+					applicationId: info.applicationId,
+					analyticsLocations: []
+				});
+				launched = res !== false;
+			} catch (err) {
+				log("WARN", "Direct Activity launch failed (" + (err?.message || err) + "); opening Quests page...");
+			}
+		}
+
+		if (!launched) {
+			state.openQuestsInDiscord(info.id);
+		}
+
+		state.watchingActivityId = info.id;
+		state.watchingAutoChain = !!autoChain;
+		state.watchingAutoClaim = options.autoClaim !== false;
+		emit("STATE", { running: state.running, activeQuestId: state.activeQuestId, watchingActivityId: info.id });
+		emit("TOAST", {
+			level: "success",
+			text: "Launched " + info.questName + "! Play the Activity in Discord (" + info.secondsDone + "/" + info.secondsNeeded + " steps); Quest Studio will claim & continue automatically."
+		});
+		log("ACTIVITY", "Watching live progress for " + info.questName + " (" + info.secondsDone + "/" + info.secondsNeeded + " steps).");
+
+		let lastProgress = info.secondsDone;
+		let finished = false;
+		let timerId = null;
+		let tickCount = 0;
+
+		const checkQuestUpdate = async (forceApi = false) => {
+			if (finished || state.watchingActivityId !== info.id) return;
+			let qObj = mods.QuestsStore?.getQuest?.(info.id);
+			if ((!qObj || forceApi) && mods.api) {
+				try {
+					const me = await mods.api.get({ url: "/quests/@me" });
+					qObj = (me?.body?.quests || []).find(x => x.id === info.id) || qObj;
+				} catch (_) {}
+			}
+			if (!qObj) return;
+			const cur = normalizeQuest(qObj, null);
+			if (cur.secondsDone !== lastProgress) {
+				lastProgress = cur.secondsDone;
+				log("ACTIVITY", cur.questName + ": " + cur.secondsDone + " / " + cur.secondsNeeded + " steps");
+				emit("QUEST_PROGRESS", {
+					questId: cur.id,
+					secondsDone: cur.secondsDone,
+					secondsNeeded: cur.secondsNeeded,
+					state: cur.completedAt ? "completed" : "activity_live"
+				});
+			}
+			if (cur.completedAt) {
+				finished = true;
+				const shouldChain = state.watchingAutoChain;
+				const shouldClaim = state.watchingAutoClaim;
+				stopActivityWatcher(true);
+				log("DONE", "Completed interactive quest: " + cur.questName);
+				emit("QUEST_DONE", { questId: cur.id, secondsDone: cur.secondsNeeded, secondsNeeded: cur.secondsNeeded });
+				if (shouldClaim) {
+					await claimQuestReward(cur.id, cur.questName, cur.claimPlatform, true);
+				}
+				await state.scan();
+				if (shouldChain && !state.stopFlag) {
+					const latestAll = await readRawQuests(mods);
+					const nextAct = latestAll
+						.map(x => normalizeQuest(x, null))
+						.find(x => x.id !== cur.id && x.interactive && !x.completedAt && !x.expired);
+					if (nextAct) {
+						log("QUEUE", "Launching next interactive quest (1-by-1): " + nextAct.questName);
+						await new Promise(r => setTimeout(r, 1500));
+						await state.launchActivityQuest(nextAct.id, true, options);
+					} else {
+						log("ALL_DONE", "All interactive Activity quests finished!");
+						emit("TOAST", { level: "success", text: "All interactive Activity quests finished!" });
+					}
+				}
+			}
+		};
+
+		const onStatusUpdate = (ev) => {
+			if (ev?.user_status?.quest_id === info.id || ev?.userStatus?.questId === info.id) {
+				checkQuestUpdate(false);
+			}
+		};
+		try {
+			mods.FluxDispatcher?.subscribe?.("QUESTS_USER_STATUS_UPDATE", onStatusUpdate);
+		} catch (_) {}
+
+		timerId = setInterval(() => {
+			tickCount += 1;
+			checkQuestUpdate(tickCount % 6 === 0);
+		}, 2500);
+
+		state.activityWatchCleanup = () => {
+			if (timerId) clearInterval(timerId);
+			try { mods.FluxDispatcher?.unsubscribe?.("QUESTS_USER_STATUS_UPDATE", onStatusUpdate); } catch (_) {}
+		};
+
+		return true;
+	};
+
+	state.startActivityQueue = async (options = {}) => {
+		if (!state.mods) {
+			const scanRes = await state.scan();
+			if (!scanRes.ready) return false;
+		}
+		const rawQuests = await readRawQuests(state.mods);
+		const actList = rawQuests
+			.map(q => normalizeQuest(q, null))
+			.filter(info => info.interactive && !info.completedAt && !info.expired);
+		if (actList.length === 0) {
+			log("IDLE", "No incomplete interactive Activity quests remaining.");
+			return false;
+		}
+		log("QUEUE", "Starting interactive Activity queue (" + actList.length + " quest(s), 1-by-1)...");
+		return await state.launchActivityQuest(actList[0].id, true, options);
+	};
+
+	state.skipActivityQuest = async () => {
+		const curId = state.watchingActivityId;
+		if (!curId) return false;
+		stopActivityWatcher(true);
+		const rawQuests = await readRawQuests(state.mods);
+		const nextAct = rawQuests
+			.map(q => normalizeQuest(q, null))
+			.find(info => info.id !== curId && info.interactive && !info.completedAt && !info.expired);
+		if (nextAct) {
+			log("SKIP", "Moving to next Activity quest: " + nextAct.questName);
+			return await state.launchActivityQuest(nextAct.id, true, { autoClaim: state.watchingAutoClaim });
+		}
+		log("SKIP", "Skipped Activity quest; no more interactive quests remaining.");
+		await state.scan();
 		return true;
 	};
 
@@ -650,11 +949,12 @@
 			clearInterval(state.watchdogTimer);
 			state.watchdogTimer = null;
 		}
+		stopActivityWatcher(false);
 		runAllCleanups();
 		restoreOriginalStores();
 		state.running = false;
 		state.activeQuestId = null;
-		emit("STATE", { running: false, activeQuestId: null });
+		emit("STATE", { running: false, activeQuestId: null, watchingActivityId: null });
 		return true;
 	};
 
@@ -723,6 +1023,7 @@
 		const {
 			autoEnroll = true,
 			autoClaim = true,
+			autoLaunchActivities = true,
 			enabledTasks = SUPPORTED_TASKS,
 			targetQuestIds = null
 		} = options;
@@ -796,10 +1097,20 @@
 				}
 
 				if (queue.length === 0) {
-					log("IDLE", "No eligible uncompleted quests found.");
 					state.running = false;
-					emit("STATE", { running: false, activeQuestId: null });
-					await state.scan();
+					emit("STATE", { running: false, activeQuestId: null, watchingActivityId: state.watchingActivityId });
+					const pendingActivities = rawQuests
+						.map(q => normalizeQuest(q, null))
+						.filter(info => info.interactive && !info.completedAt && !info.expired
+							&& enabledTasks.includes(info.taskName)
+							&& (!Array.isArray(targetQuestIds) || targetQuestIds.length === 0 || targetQuestIds.includes(info.id)));
+					if (pendingActivities.length > 0 && (autoLaunchActivities || (Array.isArray(targetQuestIds) && targetQuestIds.length > 0))) {
+						log("QUEUE", "Launching interactive Activity quest(s) 1-by-1 (" + pendingActivities.length + " available)...");
+						await state.launchActivityQuest(pendingActivities[0].id, pendingActivities.length > 1 || !Array.isArray(targetQuestIds), { autoEnroll, autoClaim });
+					} else {
+						log("IDLE", "No eligible uncompleted quests found.");
+						await state.scan();
+					}
 					return;
 				}
 
@@ -821,29 +1132,15 @@
 					});
 
 					if (!info.enrolledAt) {
-						if (!autoEnroll) {
-							log("SKIP", "Skipping unenrolled quest (auto-enroll off): " + info.questName);
-							continue;
-						}
-						log("ENROLL", "Accepting quest: " + info.questName);
-						try {
-							const enrollRes = await api.post({
-								url: "/quests/" + quest.id + "/enroll",
-								body: { location: 11, is_targeted: false, metadata_raw: null }
-							});
-							await sleep(1500);
-							if (state.stopFlag) break;
-							const refreshed = QuestsStore?.getQuest?.(quest.id);
-							if (refreshed) {
-								quest = refreshed;
-							} else if (enrollRes?.body) {
-								quest = { ...quest, userStatus: enrollRes.body };
+						const enrolledRes = await ensureEnrolled(quest, mods, autoEnroll);
+						if (!enrolledRes.enrolled) {
+							if (!autoEnroll) {
+								log("SKIP", "Skipping unenrolled quest (auto-enroll off): " + info.questName);
 							}
-							info = normalizeQuest(quest, quest.id);
-						} catch (err) {
-							log("ERROR", "Enroll failed for " + info.questName + ": " + (err?.message ?? err));
 							continue;
 						}
+						quest = enrolledRes.quest;
+						info = enrolledRes.info;
 					}
 
 					const pid = Math.floor(Math.random() * 30000) + 1000;
@@ -1094,9 +1391,11 @@
 
 						while (!state.stopFlag && !state.skipFlag) {
 							try {
+								const hbBody = { stream_key: streamKey, terminal: false };
+								if (applicationId) hbBody.application_id = applicationId;
 								const res = await api.post({
 									url: "/quests/" + quest.id + "/heartbeat",
-									body: { stream_key: streamKey, terminal: false }
+									body: hbBody
 								});
 								const rawAct = res.body?.progress?.PLAY_ACTIVITY?.value ?? res.body?.user_status?.progress?.PLAY_ACTIVITY?.value ?? 0;
 								const progress = Math.floor(Number(rawAct) || 0);
@@ -1109,9 +1408,11 @@
 									state: progress >= secondsNeeded ? "completed" : "running"
 								});
 								if (progress >= secondsNeeded) {
+									const termBody = { stream_key: streamKey, terminal: true };
+									if (applicationId) termBody.application_id = applicationId;
 									await api.post({
 										url: "/quests/" + quest.id + "/heartbeat",
-										body: { stream_key: streamKey, terminal: true }
+										body: termBody
 									});
 									questFinished = true;
 									log("DONE", "Completed: " + info.questName);
@@ -1139,15 +1440,27 @@
 					clearInterval(state.watchdogTimer);
 					state.watchdogTimer = null;
 				}
+				const stoppedManually = state.stopFlag;
 				state.running = false;
 				state.activeQuestId = null;
-				if (state.stopFlag) {
+				if (stoppedManually) {
 					log("STOPPED", "Quest runner stopped cleanly.");
 				} else {
-					log("ALL_DONE", "All queued quests finished!");
+					log("ALL_DONE", "All queued auto-quests finished!");
 				}
-				emit("STATE", { running: false, activeQuestId: null });
+				emit("STATE", { running: false, activeQuestId: null, watchingActivityId: state.watchingActivityId });
 				await state.scan();
+
+				if (!stoppedManually && autoLaunchActivities && !Array.isArray(targetQuestIds) && enabledTasks.includes("ACHIEVEMENT_IN_ACTIVITY")) {
+					const latestAll = await readRawQuests(mods);
+					const nextActs = latestAll
+						.map(q => normalizeQuest(q, null))
+						.filter(info => info.interactive && !info.completedAt && !info.expired);
+					if (nextActs.length > 0) {
+						log("QUEUE", "Starting 1-by-1 interactive Activity quests (" + nextActs.length + " remaining)...");
+						await state.launchActivityQuest(nextActs[0].id, true, { autoEnroll, autoClaim });
+					}
+				}
 			} catch (fatalErr) {
 				if (state.watchdogTimer) {
 					clearInterval(state.watchdogTimer);

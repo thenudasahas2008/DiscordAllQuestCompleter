@@ -52,7 +52,7 @@ namespace DiscordQuestStudio
 
 	public class StudioWindow : Window
 	{
-		private const string AppVersion = "3.9.0";
+		private const string AppVersion = "3.10.0";
 		private const string GitHubLatestReleaseApi = "https://api.github.com/repos/thenudasahas2008/DiscordAllQuestCompleter/releases/latest";
 		private const string GitHubReleasesPageUrl = "https://github.com/thenudasahas2008/DiscordAllQuestCompleter/releases/latest";
 		private static readonly HttpClient UpdateHttp = CreateUpdateHttpClient();
@@ -105,6 +105,7 @@ namespace DiscordQuestStudio
 		private string _activeFilter = "active";
 		private string _searchQuery = "";
 		private string _activeQuestId;
+		private string _watchingActivityId;
 		private string _currentView = "dashboard";
 		private string _latestReleaseTag;
 		private string _latestDownloadUrl;
@@ -739,7 +740,8 @@ namespace DiscordQuestStudio
 				{ "RunningGameStore", "Desktop game hook (PLAY_ON_DESKTOP)" },
 				{ "ApplicationStreamingStore", "Stream hook (STREAM_ON_DESKTOP)" },
 				{ "ChannelStore", "Private channel resolver (PLAY_ACTIVITY)" },
-				{ "GuildChannelStore", "Voice channel resolver (PLAY_ACTIVITY)" }
+				{ "GuildChannelStore", "Voice channel resolver (PLAY_ACTIVITY)" },
+				{ "GamesActionCreators", "Embedded activity launcher (ACHIEVEMENT_IN_ACTIVITY)" }
 			};
 
 			var modGrid = new UniformGrid { Columns = 2 };
@@ -849,11 +851,13 @@ namespace DiscordQuestStudio
 			stack.Children.Add(MakeSettingRow("Auto-Start on Launch", "Begin completing eligible quests as soon as Discord connects.", _options.AutoStart, v => _options.AutoStart = v));
 			stack.Children.Add(MakeSettingRow("Auto-Enroll Unaccepted Quests", "Accept eligible quests automatically before tracking progress.", _options.AutoEnroll, v => _options.AutoEnroll = v));
 			stack.Children.Add(MakeSettingRow("Auto-Claim Completed Rewards", "Automatically claim rewards as soon as quests finish (only opens Discord if manual verification is needed).", _options.AutoClaim, v => _options.AutoClaim = v));
+			stack.Children.Add(MakeSettingRow("Launch Activity Quests (1-by-1)", "After auto-completable quests finish, launch Launch Quest activities (e.g. Dune) in Discord 1-by-1 and claim on completion.", _options.AutoLaunchActivities, v => _options.AutoLaunchActivities = v));
 			stack.Children.Add(MakeTaskToggle("Video Watch Quests (WATCH_VIDEO)", "WATCH_VIDEO"));
 			stack.Children.Add(MakeTaskToggle("Mobile Video Quests (WATCH_VIDEO_ON_MOBILE)", "WATCH_VIDEO_ON_MOBILE"));
 			stack.Children.Add(MakeTaskToggle("Play on Desktop Quests (PLAY_ON_DESKTOP)", "PLAY_ON_DESKTOP"));
 			stack.Children.Add(MakeTaskToggle("Stream on Desktop Quests (STREAM_ON_DESKTOP)", "STREAM_ON_DESKTOP"));
 			stack.Children.Add(MakeTaskToggle("Play Activity Quests (PLAY_ACTIVITY)", "PLAY_ACTIVITY"));
+			stack.Children.Add(MakeTaskToggle("Interactive Launch Quests (ACHIEVEMENT_IN_ACTIVITY)", "ACHIEVEMENT_IN_ACTIVITY"));
 
 			panel.Child = stack;
 			outer.Children.Add(panel);
@@ -1461,11 +1465,40 @@ namespace DiscordQuestStudio
 			{
 				{ "autoEnroll", _options.AutoEnroll },
 				{ "autoClaim", _options.AutoClaim },
+				{ "autoLaunchActivities", _options.AutoLaunchActivities },
 				{ "enabledTasks", _options.EnabledTasks.ToArray() },
 				{ "targetQuestIds", singleQuestId != null ? new[] { singleQuestId } : null }
 			};
 			string expr = "window.__QSTUDIO__ ? window.__QSTUDIO__.start(" + _json.Serialize(opts) + ") : null";
 			await _cdp.EvaluateAsync(expr, false, 3);
+		}
+
+		private async Task LaunchActivityQuestAsync(string questId)
+		{
+			if (!_cdp.IsOpen) return;
+			var opts = new Dictionary<string, object>
+			{
+				{ "autoEnroll", _options.AutoEnroll },
+				{ "autoClaim", _options.AutoClaim }
+			};
+			string expr = "window.__QSTUDIO__ ? window.__QSTUDIO__.launchActivityQuest(" + _json.Serialize(questId) + ", false, " + _json.Serialize(opts) + ") : false";
+			await _cdp.EvaluateAsync(expr, true, 12);
+		}
+
+		private async Task OpenQuestInDiscordAsync(string questId)
+		{
+			if (_cdp.IsOpen)
+			{
+				string expr = "window.__QSTUDIO__ ? window.__QSTUDIO__.openQuestsInDiscord(" + _json.Serialize(questId) + ") : false";
+				await _cdp.EvaluateAsync(expr, false, 13);
+				ShowToast("success", "Opened quest in Discord client.");
+				return;
+			}
+			try
+			{
+				Process.Start(new ProcessStartInfo { FileName = "discord://-/quests/" + (questId ?? ""), UseShellExecute = true });
+			}
+			catch { }
 		}
 
 		private async Task ClaimOrOpenDiscordAsync(string questId)
@@ -1506,10 +1539,13 @@ namespace DiscordQuestStudio
 
 		private async Task SkipCurrentQuestAsync()
 		{
-			if (_cdp.IsOpen)
+			if (!_cdp.IsOpen) return;
+			if (!string.IsNullOrEmpty(_watchingActivityId) && !_isRunning)
 			{
-				await _cdp.EvaluateAsync("window.__QSTUDIO__ ? window.__QSTUDIO__.skipCurrent() : false", false, 8);
+				await _cdp.EvaluateAsync("window.__QSTUDIO__ ? window.__QSTUDIO__.skipActivityQuest() : false", true, 8);
+				return;
 			}
+			await _cdp.EvaluateAsync("window.__QSTUDIO__ ? window.__QSTUDIO__.skipCurrent() : false", false, 8);
 		}
 
 		private async void HandleBridgeEvent(string evtType, Dictionary<string, object> payload)
@@ -1555,19 +1591,27 @@ namespace DiscordQuestStudio
 			{
 				_isRunning = GetBool(payload, "running");
 				var newActive = GetStr(payload, "activeQuestId");
-				bool activeChanged = newActive != _activeQuestId;
+				var newWatching = GetStr(payload, "watchingActivityId");
+				bool activeChanged = newActive != _activeQuestId || newWatching != _watchingActivityId;
 				_activeQuestId = newActive;
+				_watchingActivityId = newWatching;
 				foreach (var item in _quests)
 				{
 					if (item.Id == _activeQuestId && _isRunning) item.State = "running";
-					else if (item.State == "running" && item.Id != _activeQuestId) item.State = string.IsNullOrEmpty(item.CompletedAt) ? (string.IsNullOrEmpty(item.EnrolledAt) ? "ready" : "enrolled") : "completed";
+					else if (item.Id == _watchingActivityId && !string.IsNullOrEmpty(_watchingActivityId)) item.State = "activity_live";
+					else if ((item.State == "running" && item.Id != _activeQuestId) || (item.State == "activity_live" && item.Id != _watchingActivityId))
+					{
+						item.State = !string.IsNullOrEmpty(item.CompletedAt)
+							? "completed"
+							: (item.Interactive ? "interactive" : (string.IsNullOrEmpty(item.EnrolledAt) ? "ready" : "enrolled"));
+					}
 				}
 				UpdateRunnerButtons();
 				UpdateKpis();
 				if (activeChanged)
 				{
 					RebuildQuestCards();
-					if (_isRunning && _dashboardScroll != null) _dashboardScroll.ScrollToTop();
+					if ((_isRunning || !string.IsNullOrEmpty(_watchingActivityId)) && _dashboardScroll != null) _dashboardScroll.ScrollToTop();
 				}
 				UpdateHeroBanner();
 			}
@@ -1580,11 +1624,12 @@ namespace DiscordQuestStudio
 				var q = _quests.FirstOrDefault(x => x.Id == qId);
 				if (q != null)
 				{
-					bool becameRunning = st == "running" && q.State != "running";
+					bool becameRunning = (st == "running" || st == "activity_live") && q.State != st;
 					q.SecondsDone = done;
 					q.SecondsNeeded = needed;
 					q.State = st;
 					if (st == "running") _activeQuestId = q.Id;
+					if (st == "activity_live") _watchingActivityId = q.Id;
 					if (becameRunning) RebuildQuestCards();
 					else UpdateSingleQuestCard(q);
 					UpdateHeroBanner();
@@ -1682,10 +1727,11 @@ namespace DiscordQuestStudio
 		private void UpdateRunnerButtons()
 		{
 			bool ready = _connectionState == "ready";
+			bool activeWork = _isRunning || !string.IsNullOrEmpty(_watchingActivityId);
 			_btnScan.IsEnabled = ready;
-			_btnStartAll.IsEnabled = ready && !_isRunning;
-			_btnStartAll.Visibility = _isRunning ? Visibility.Collapsed : Visibility.Visible;
-			_btnStopAll.Visibility = _isRunning ? Visibility.Visible : Visibility.Collapsed;
+			_btnStartAll.IsEnabled = ready && !activeWork;
+			_btnStartAll.Visibility = activeWork ? Visibility.Collapsed : Visibility.Visible;
+			_btnStopAll.Visibility = activeWork ? Visibility.Visible : Visibility.Collapsed;
 		}
 
 		private void UpdateModuleBadges()
@@ -1710,44 +1756,50 @@ namespace DiscordQuestStudio
 
 		private void UpdateKpis()
 		{
-			int eligible = _quests.Count(q => string.IsNullOrEmpty(q.CompletedAt) && !q.Expired && q.Supported);
+			int eligible = _quests.Count(q => string.IsNullOrEmpty(q.CompletedAt) && !q.Expired && (q.Supported || q.Interactive));
 			int done = _quests.Count(q => !string.IsNullOrEmpty(q.CompletedAt));
 			int health = _moduleStatus.Count == 0 ? 0 : (int)Math.Round(100.0 * _moduleStatus.Values.Count(v => v != "missing") / _moduleStatus.Count);
+			bool watching = !string.IsNullOrEmpty(_watchingActivityId) && !_isRunning;
 
 			_kpiEligible.Text = eligible.ToString();
 			_navEligibleBadge.Text = eligible.ToString();
 			_kpiDone.Text = done.ToString();
 			_kpiHealth.Text = health + "%";
 			_navHealthBadge.Text = health + "%";
-			_kpiState.Text = _isRunning ? "Running" : "Idle";
-			_kpiState.Foreground = new SolidColorBrush(_isRunning ? Color.FromRgb(165, 180, 252) : TextPrimary);
-			_kpiStateSub.Text = _isRunning ? "Completing quests" : (eligible > 0 ? "Ready" : "All caught up");
+			_kpiState.Text = _isRunning ? "Running" : (watching ? "Playing" : "Idle");
+			_kpiState.Foreground = new SolidColorBrush((_isRunning || watching) ? Color.FromRgb(165, 180, 252) : TextPrimary);
+			_kpiStateSub.Text = _isRunning ? "Completing quests" : (watching ? "Watching Discord Activity" : (eligible > 0 ? "Ready" : "All caught up"));
 		}
 
 		private static int QuestSortOrder(QuestItem q)
 		{
-			if (q.State == "running") return 0;
+			if (q.State == "running" || q.State == "activity_live") return 0;
 			if (string.IsNullOrEmpty(q.CompletedAt) && !q.Expired && q.Supported)
 			{
 				if (q.TaskName.Contains("VIDEO")) return 1;
 				if (q.TaskName == "PLAY_ACTIVITY") return 2;
 				return 3;
 			}
-			if (q.State == "completed") return 4;
-			if (q.State == "claimed") return 5;
-			return 6;
+			if (string.IsNullOrEmpty(q.CompletedAt) && !q.Expired && q.Interactive) return 4;
+			if (q.State == "completed") return 5;
+			if (q.State == "claimed") return 6;
+			return 7;
 		}
 
 		private void UpdateHeroBanner()
 		{
 			if (_heroBanner == null) return;
-			if (!_isRunning)
+			bool watching = !string.IsNullOrEmpty(_watchingActivityId);
+			if (!_isRunning && !watching)
 			{
 				_heroBanner.Visibility = Visibility.Collapsed;
 				return;
 			}
 
-			var active = _quests.FirstOrDefault(q => q.Id == _activeQuestId) ?? _quests.FirstOrDefault(q => q.State == "running");
+			var active = _quests.FirstOrDefault(q => q.Id == _activeQuestId)
+				?? _quests.FirstOrDefault(q => q.State == "running")
+				?? _quests.FirstOrDefault(q => q.Id == _watchingActivityId)
+				?? _quests.FirstOrDefault(q => q.State == "activity_live");
 			if (active == null)
 			{
 				_heroBanner.Visibility = Visibility.Collapsed;
@@ -1760,16 +1812,26 @@ namespace DiscordQuestStudio
 				? (active.SecondsDone >= active.SecondsNeeded ? (string.IsNullOrEmpty(active.CompletedAt) ? 99 : 100) : Math.Min(99, (int)Math.Floor(100.0 * active.SecondsDone / active.SecondsNeeded)))
 				: 0;
 
-			var remainingQuests = _quests.Where(q => string.IsNullOrEmpty(q.CompletedAt) && !q.Expired && q.Supported && _options.EnabledTasks.Contains(q.TaskName)).ToList();
-			int totalQueueRem = remainingQuests.Sum(q => Math.Max(0, q.SecondsNeeded - q.SecondsDone));
-
 			_heroTitle.Text = active.QuestName;
-			_heroMeta.Text = FormatTaskLabel(active.TaskName) + "  •  Elapsed: " + FormatClock(active.SecondsDone) + " / " + FormatClock(active.SecondsNeeded);
-			_heroCountdown.Text = FormatHumanDuration(rem) + " left";
 			_heroBar.Maximum = Math.Max(1, active.SecondsNeeded);
 			_heroBar.Value = Math.Min(_heroBar.Maximum, active.SecondsDone);
 			_heroPercent.Text = pct + "%";
-			_heroQueueEta.Text = "Queue: " + remainingQuests.Count + " quest(s) remaining  •  Total ETA ~" + FormatHumanDuration(totalQueueRem);
+
+			if (active.IsStepTask)
+			{
+				int remActivities = _quests.Count(q => string.IsNullOrEmpty(q.CompletedAt) && !q.Expired && q.Interactive);
+				_heroMeta.Text = FormatTaskLabel(active.TaskName) + "  •  Progress: " + active.SecondsDone + " / " + active.SecondsNeeded + " steps";
+				_heroCountdown.Text = "Play in Discord";
+				_heroQueueEta.Text = "Interactive Queue: " + remActivities + " Activity quest(s) remaining  •  Auto-claims on completion";
+			}
+			else
+			{
+				var remainingQuests = _quests.Where(q => string.IsNullOrEmpty(q.CompletedAt) && !q.Expired && q.Supported && _options.EnabledTasks.Contains(q.TaskName)).ToList();
+				int totalQueueRem = remainingQuests.Sum(q => Math.Max(0, q.SecondsNeeded - q.SecondsDone));
+				_heroMeta.Text = FormatTaskLabel(active.TaskName) + "  •  Elapsed: " + FormatClock(active.SecondsDone) + " / " + FormatClock(active.SecondsNeeded);
+				_heroCountdown.Text = FormatHumanDuration(rem) + " left";
+				_heroQueueEta.Text = "Queue: " + remainingQuests.Count + " quest(s) remaining  •  Total ETA ~" + FormatHumanDuration(totalQueueRem);
+			}
 		}
 
 		private List<QuestItem> GetFilteredQuests()
@@ -1778,7 +1840,7 @@ namespace DiscordQuestStudio
 			switch (_activeFilter)
 			{
 				case "active":
-					seq = _quests.Where(q => !q.Expired && string.IsNullOrEmpty(q.ClaimedAt) && (q.Supported || !string.IsNullOrEmpty(q.CompletedAt)));
+					seq = _quests.Where(q => !q.Expired && string.IsNullOrEmpty(q.ClaimedAt));
 					break;
 				case "completed":
 					seq = _quests.Where(q => !string.IsNullOrEmpty(q.CompletedAt) && string.IsNullOrEmpty(q.ClaimedAt));
@@ -1912,6 +1974,31 @@ namespace DiscordQuestStudio
 					Child = new TextBlock { Text = "Join a VC with 1+ person and stream any window while running.", FontSize = 11, Foreground = new SolidColorBrush(AccentAmber), TextWrapping = TextWrapping.Wrap }
 				});
 			}
+			else if (q.Interactive && string.IsNullOrEmpty(q.CompletedAt))
+			{
+				string desc = !string.IsNullOrWhiteSpace(q.TaskDescription)
+					? q.TaskDescription.Trim()
+					: "Interactive Discord Activity quest. Launch and complete the minigame to auto-claim.";
+				stack.Children.Add(new Border
+				{
+					Background = new SolidColorBrush(Color.FromArgb(26, 168, 85, 247)),
+					CornerRadius = new CornerRadius(7),
+					Padding = new Thickness(8, 5, 8, 5),
+					Margin = new Thickness(0, 0, 0, 8),
+					Child = new TextBlock { Text = desc, FontSize = 11, Foreground = new SolidColorBrush(Color.FromRgb(216, 180, 254)), TextWrapping = TextWrapping.Wrap }
+				});
+			}
+			else if ((q.TaskName == "PLAY_ON_XBOX" || q.TaskName == "PLAY_ON_PLAYSTATION") && string.IsNullOrEmpty(q.CompletedAt))
+			{
+				stack.Children.Add(new Border
+				{
+					Background = new SolidColorBrush(Color.FromArgb(26, 245, 158, 11)),
+					CornerRadius = new CornerRadius(7),
+					Padding = new Thickness(8, 5, 8, 5),
+					Margin = new Thickness(0, 0, 0, 8),
+					Child = new TextBlock { Text = "Console quest: requires linked Xbox/PSN account playing on console.", FontSize = 11, Foreground = new SolidColorBrush(AccentAmber), TextWrapping = TextWrapping.Wrap }
+				});
+			}
 
 			var foot = new Grid();
 			var statusFootText = new TextBlock { FontSize = 11, VerticalAlignment = VerticalAlignment.Center };
@@ -1923,6 +2010,8 @@ namespace DiscordQuestStudio
 			{
 				if (q.State == "completed") await ClaimOrOpenDiscordAsync(q.Id);
 				else if (q.State == "running") await SkipCurrentQuestAsync();
+				else if (q.State == "interactive" || q.State == "activity_live") await LaunchActivityQuestAsync(q.Id);
+				else if (q.State == "unsupported") await OpenQuestInDiscordAsync(q.Id);
 				else await StartQuestsAsync(q.Id);
 			};
 
@@ -1962,8 +2051,12 @@ namespace DiscordQuestStudio
 			v.Bar.Maximum = Math.Max(1, q.SecondsNeeded);
 			v.Bar.Value = Math.Min(v.Bar.Maximum, q.SecondsDone);
 			v.PercentText.Text = pct + "%";
-			v.TimeLeftText.Text = FormatClock(q.SecondsDone) + " / " + FormatClock(q.SecondsNeeded);
-			v.RemainingBadge.Text = q.State == "running" ? (FormatHumanDuration(rem) + " left") : "";
+			v.TimeLeftText.Text = q.IsStepTask
+				? (q.SecondsDone + " / " + q.SecondsNeeded + " steps")
+				: (FormatClock(q.SecondsDone) + " / " + FormatClock(q.SecondsNeeded));
+			v.RemainingBadge.Text = q.State == "running"
+				? (FormatHumanDuration(rem) + " left")
+				: (q.State == "activity_live" ? "Playing in Discord" : "");
 
 			Color stColor;
 			string stLabel = (q.State ?? "ready").ToUpperInvariant();
@@ -1972,6 +2065,8 @@ namespace DiscordQuestStudio
 				case "claimed": stColor = AccentGreen; stLabel = "CLAIMED ✓"; break;
 				case "completed": stColor = AccentGreen; stLabel = "COMPLETED"; break;
 				case "running": stColor = AccentBlurple; break;
+				case "activity_live": stColor = AccentPurple; stLabel = "PLAYING"; break;
+				case "interactive": stColor = AccentPurple; stLabel = "LAUNCH QUEST"; break;
 				case "enrolled": stColor = AccentCyan; break;
 				case "expired":
 				case "unsupported": stColor = AccentRed; break;
@@ -1980,7 +2075,7 @@ namespace DiscordQuestStudio
 			v.StateText.Text = stLabel;
 			v.StateText.Foreground = new SolidColorBrush(stColor);
 			v.StatePill.Background = new SolidColorBrush(Color.FromArgb(30, stColor.R, stColor.G, stColor.B));
-			v.CardBorder.BorderBrush = new SolidColorBrush(q.State == "running" ? AccentBlurple : (q.State == "completed" || q.State == "claimed" ? Color.FromArgb(80, 34, 197, 94) : BorderSubtle));
+			v.CardBorder.BorderBrush = new SolidColorBrush((q.State == "running" || q.State == "activity_live") ? AccentBlurple : (q.State == "completed" || q.State == "claimed" ? Color.FromArgb(80, 34, 197, 94) : BorderSubtle));
 			v.Bar.Foreground = (q.State == "claimed" || q.State == "completed")
 				? (Brush)new SolidColorBrush(AccentGreen)
 				: new LinearGradientBrush(AccentBlurple, AccentCyan, 0);
@@ -2007,12 +2102,36 @@ namespace DiscordQuestStudio
 				v.StatusFootText.Text = "Running live...";
 				v.StatusFootText.Foreground = new SolidColorBrush(Color.FromRgb(165, 180, 252));
 			}
+			else if (q.State == "activity_live")
+			{
+				v.ActionBtn.Content = "Re-Launch";
+				v.ActionBtn.Background = new SolidColorBrush(AccentPurple);
+				v.ActionBtn.Visibility = Visibility.Visible;
+				v.StatusFootText.Text = "Complete task in Discord to claim";
+				v.StatusFootText.Foreground = new SolidColorBrush(Color.FromRgb(216, 180, 254));
+			}
+			else if (q.State == "interactive" && !q.Expired)
+			{
+				v.ActionBtn.Content = "Launch Quest";
+				v.ActionBtn.Background = new SolidColorBrush(AccentPurple);
+				v.ActionBtn.Visibility = Visibility.Visible;
+				v.StatusFootText.Text = q.ExpiresAt != null ? ("Ends " + FormatDateShort(q.ExpiresAt)) : "Interactive Activity";
+				v.StatusFootText.Foreground = new SolidColorBrush(TextMuted);
+			}
 			else if (!q.Expired && q.Supported && !_isRunning)
 			{
 				v.ActionBtn.Content = "Run Quest";
 				v.ActionBtn.Background = new SolidColorBrush(AccentBlurple);
 				v.ActionBtn.Visibility = Visibility.Visible;
 				v.StatusFootText.Text = q.ExpiresAt != null ? ("Ends " + FormatDateShort(q.ExpiresAt)) : "";
+				v.StatusFootText.Foreground = new SolidColorBrush(TextMuted);
+			}
+			else if (!q.Expired && !q.Supported)
+			{
+				v.ActionBtn.Content = "Open in Discord";
+				v.ActionBtn.Background = new SolidColorBrush(Color.FromRgb(40, 48, 72));
+				v.ActionBtn.Visibility = Visibility.Visible;
+				v.StatusFootText.Text = q.ExpiresAt != null ? ("Ends " + FormatDateShort(q.ExpiresAt)) : "External requirement";
 				v.StatusFootText.Foreground = new SolidColorBrush(TextMuted);
 			}
 			else
@@ -2253,6 +2372,11 @@ namespace DiscordQuestStudio
 				case "PLAY_ON_DESKTOP": return "Play Game";
 				case "STREAM_ON_DESKTOP": return "Stream in VC";
 				case "PLAY_ACTIVITY": return "Play Activity";
+				case "ACHIEVEMENT_IN_ACTIVITY": return "Launch Activity";
+				case "ACHIEVEMENT_IN_GAME": return "Game Achievement";
+				case "ACHIEVEMENT_IN_PLATFORM": return "Platform Quest";
+				case "PLAY_ON_XBOX": return "Xbox Console";
+				case "PLAY_ON_PLAYSTATION": return "PlayStation Console";
 				default: return t ?? "Unknown";
 			}
 		}
@@ -2286,7 +2410,11 @@ namespace DiscordQuestStudio
 				RewardName = GetStr(d, "rewardName") ?? "Quest Reward",
 				ClaimPlatform = GetInt(d, "claimPlatform"),
 				TaskName = GetStr(d, "taskName") ?? "UNKNOWN",
+				TaskTitle = GetStr(d, "taskTitle") ?? "",
+				TaskDescription = GetStr(d, "taskDescription") ?? "",
 				Supported = GetBool(d, "supported"),
+				Interactive = GetBool(d, "interactive"),
+				IsStepTask = GetBool(d, "isStepTask"),
 				SecondsNeeded = GetInt(d, "secondsNeeded"),
 				SecondsDone = GetInt(d, "secondsDone"),
 				EnrolledAt = GetStr(d, "enrolledAt"),

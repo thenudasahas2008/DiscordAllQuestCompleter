@@ -1,6 +1,6 @@
 # Discord Quest Studio
 
-A fast, lightweight native Windows desktop application (`DiscordQuestStudio.exe`, ~158 KB) that connects cleanly to your Discord Desktop client, tracks active **Discord Quests** in real time, and completes eligible quests automatically in the background while keeping your account session safe.
+A fast, lightweight native Windows desktop application (`DiscordQuestStudio.exe`, ~190 KB) that connects cleanly to your Discord Desktop client, tracks active **Discord Quests** in real time, and completes eligible quests automatically in the background while keeping your account session safe.
 
 ---
 
@@ -8,7 +8,7 @@ A fast, lightweight native Windows desktop application (`DiscordQuestStudio.exe`
 
 Click below to download the latest standalone Windows app (no Node.js, coding, or installation required):
 
-### 👉 [Download DiscordQuestStudio.exe (v3.9.0 Latest)](https://github.com/thenudasahas2008/DiscordAllQuestCompleter/releases/latest/download/DiscordQuestStudio.exe)
+### 👉 [Download DiscordQuestStudio.exe (v3.10.0 Latest)](https://github.com/thenudasahas2008/DiscordAllQuestCompleter/releases/latest/download/DiscordQuestStudio.exe)
 
 *(Or visit the [Releases Page](https://github.com/thenudasahas2008/DiscordAllQuestCompleter/releases/latest) and download from **Assets**.)*
 
@@ -21,7 +21,9 @@ Click below to download the latest standalone Windows app (no Node.js, coding, o
   - Live pinned **Active Quest Banner** showing real-time countdown, queue remaining count, and quick **Skip** / **Stop** controls.
   - Filter tabs (`Active & Ready`, `Ready to Claim`, `Claimed`, `Expired`, `All`) and instant search.
 - **Smart Priority Queue:**
-  - Automatically runs quick **Video Watch** (`WATCH_VIDEO`, `WATCH_VIDEO_ON_MOBILE`) and **Activity** (`PLAY_ACTIVITY`) quests before longer 15-minute **Desktop Game** (`PLAY_ON_DESKTOP`) or **Stream** (`STREAM_ON_DESKTOP`) quests.
+  - Automatically runs quick **Video Watch** (`WATCH_VIDEO`, `WATCH_VIDEO_ON_MOBILE`) and **Activity** (`PLAY_ACTIVITY`) quests before longer 15-minute **Desktop Game** (`PLAY_ON_DESKTOP`) or **Stream** (`STREAM_ON_DESKTOP`) quests, and automatically prioritizes desktop play on `"or"` quests that also list Xbox/PlayStation.
+- **Launch Quest (1-by-1 Interactive Activity Mode):**
+  - Supports **Interactive Activity Quests** (`ACHIEVEMENT_IN_ACTIVITY`, such as **Dune: Part Three**, **Beat The Kobayashi Maru**, **Audible's Exoplanet**) with **Launch Quest**, real-time step tracking (`0 / 5 steps`), automatic enrollment, automatic Activity launching in Discord, and auto-claim / 1-by-1 transition once each interactive quest completes.
 - **Auto-Enroll & Auto-Claim:**
   - Automatically accepts unenrolled quests and completes them in the background.
   - Automatically claims collectible rewards when supported by Discord, and opens Discord Quests in one click when Discord requires an in-client claim (such as Orbs or CAPTCHA prompts).
