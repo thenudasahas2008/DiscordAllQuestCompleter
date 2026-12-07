@@ -46,9 +46,3 @@ Click the link below to download the app directly onto your Windows PC (no Node.
 6. **Stop Anytime (Clean Exit):**
    - Simply close the window (`X` button) or press `Ctrl+C`. It immediately stops all timers, restores Discord's original functions, and exits cleanly (`[EXIT]`).
 
----
-
-## Disclaimer
-
-> Automating or spoofing Discord Quest progress may violate Discord's Terms of Service. Use at your own discretion and risk.
-
