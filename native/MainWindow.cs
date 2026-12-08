@@ -9,6 +9,7 @@ using System.Net.Http;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Web.Script.Serialization;
@@ -56,10 +57,13 @@ namespace DiscordQuestStudio
 
 	public class StudioWindow : Window
 	{
-		private const string AppVersion = "3.11.1";
+		private const string AppVersion = "3.11.2";
+		private const string GitHubRepoUrl = "https://github.com/thenudasahas2008/DiscordAllQuestCompleter";
 		private const string GitHubLatestReleaseApi = "https://api.github.com/repos/thenudasahas2008/DiscordAllQuestCompleter/releases/latest";
-		private const string GitHubReleasesPageUrl = "https://github.com/thenudasahas2008/DiscordAllQuestCompleter/releases/latest";
-		private static readonly HttpClient UpdateHttp = CreateUpdateHttpClient();
+		private const string GitHubReleasesPageUrl = GitHubRepoUrl + "/releases/latest";
+		private const string GitHubReleasesAtomUrl = GitHubRepoUrl + "/releases.atom";
+		private static readonly HttpClient UpdateHttp = CreateUpdateHttpClient(true);
+		private static readonly HttpClient UpdateNoRedirectHttp = CreateUpdateHttpClient(false);
 		private static readonly Color TextPrimary = Color.FromRgb(241, 245, 255);
 		private static readonly Color TextMuted = Color.FromRgb(138, 150, 178);
 		private static readonly Color AccentGreen = Color.FromRgb(34, 197, 94);
@@ -125,7 +129,7 @@ namespace DiscordQuestStudio
 		private TextBlock _toastText, _heroTitle, _heroMeta, _heroCountdown, _heroQueueEta, _heroPercent, _updateStatusText;
 		private ProgressBar _heroBar;
 		private Ellipse _connDot;
-		private TextBlock _navEligibleBadge, _navHealthBadge, _navLogBadge;
+		private TextBlock _navEligibleBadge, _navHealthBadge, _navSettingsBadge, _navLogBadge;
 		private TextBlock _kpiEligible, _kpiDone, _kpiHealth, _kpiState, _kpiStateSub;
 		private Button _btnStartAll, _btnStopAll, _btnScan, _btnDiagnose, _btnCheckUpdates, _btnInstallUpdate, _btnOpenRelease;
 		private Border _outerFrame, _sidebarBorder, _topbarBorder, _connCardBorder, _logoBorder;
@@ -388,8 +392,7 @@ namespace DiscordQuestStudio
 			var navStack = new StackPanel();
 			navStack.Children.Add(MakeNavButton("dashboard", "Quests Dashboard", "M3 13h8V3H3v10zm0 8h8v-6H3v6zm10 0h8V11h-8v10zm0-18v6h8V3h-8z", out _navEligibleBadge));
 			navStack.Children.Add(MakeNavButton("engine", "Auto-Detect Engine", "M12 2L2 7l10 5 10-5-10-5zm0 9l2.5-1.25L12 8.5l-2.5 1.25L12 11zm0 2.5l-10-5v4l10 5 10-5v-4l-10 5z", out _navHealthBadge));
-			TextBlock unusedBadge;
-			navStack.Children.Add(MakeNavButton("settings", "Settings", "M19.14 12.94a7.43 7.43 0 0 0 .05-.94 7.43 7.43 0 0 0-.05-.94l2.03-1.58a.5.5 0 0 0 .12-.64l-1.92-3.32a.5.5 0 0 0-.61-.22l-2.39.96a7.12 7.12 0 0 0-1.62-.94l-.36-2.54a.48.48 0 0 0-.48-.41h-3.84a.48.48 0 0 0-.48.41l-.36 2.54a7.12 7.12 0 0 0-1.62.94l-2.39-.96a.5.5 0 0 0-.61.22L2.71 8.84a.5.5 0 0 0 .12.64l2.03 1.58a7.43 7.43 0 0 0-.05.94 7.43 7.43 0 0 0 .05.94l-2.03 1.58a.5.5 0 0 0-.12.64l1.92 3.32a.5.5 0 0 0 .61.22l2.39-.96c.5.39 1.04.71 1.62.94l.36 2.54a.48.48 0 0 0 .48.41h3.84a.48.48 0 0 0 .48-.41l.36-2.54a7.12 7.12 0 0 0 1.62-.94l2.39.96a.5.5 0 0 0 .61-.22l1.92-3.32a.5.5 0 0 0-.12-.64l-2.03-1.58zM12 15.5A3.5 3.5 0 1 1 12 8.5a3.5 3.5 0 0 1 0 7z", out unusedBadge, false));
+			navStack.Children.Add(MakeNavButton("settings", "Settings", "M19.14 12.94a7.43 7.43 0 0 0 .05-.94 7.43 7.43 0 0 0-.05-.94l2.03-1.58a.5.5 0 0 0 .12-.64l-1.92-3.32a.5.5 0 0 0-.61-.22l-2.39.96a7.12 7.12 0 0 0-1.62-.94l-.36-2.54a.48.48 0 0 0-.48-.41h-3.84a.48.48 0 0 0-.48.41l-.36 2.54a7.12 7.12 0 0 0-1.62.94l-2.39-.96a.5.5 0 0 0-.61.22L2.71 8.84a.5.5 0 0 0 .12.64l2.03 1.58a7.43 7.43 0 0 0-.05.94 7.43 7.43 0 0 0 .05.94l-2.03 1.58a.5.5 0 0 0-.12.64l1.92 3.32a.5.5 0 0 0 .61.22l2.39-.96c.5.39 1.04.71 1.62.94l.36 2.54a.48.48 0 0 0 .48.41h3.84a.48.48 0 0 0 .48-.41l.36-2.54a7.12 7.12 0 0 0 1.62-.94l2.39.96a.5.5 0 0 0 .61-.22l1.92-3.32a.5.5 0 0 0-.12-.64l-2.03-1.58zM12 15.5A3.5 3.5 0 1 1 12 8.5a3.5 3.5 0 0 1 0 7z", out _navSettingsBadge, false));
 			navStack.Children.Add(MakeNavButton("logs", "Live Console", "M20 4H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V6c0-1.1-.9-2-2-2zM7 15l4-4-4-4v8zm6 2h5v-2h-5v2z", out _navLogBadge));
 			Grid.SetRow(navStack, 2);
 			sideGrid.Children.Add(navStack);
@@ -2346,15 +2349,121 @@ namespace DiscordQuestStudio
 			if (_currentView == "logs") _logsScroll.ScrollToEnd();
 		}
 
-		private static HttpClient CreateUpdateHttpClient()
+		private static HttpClient CreateUpdateHttpClient(bool allowAutoRedirect)
 		{
 			try { ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12; } catch { }
-			var client = new HttpClient(new HttpClientHandler { UseProxy = false, AllowAutoRedirect = true })
+			var client = new HttpClient(new HttpClientHandler { UseProxy = false, AllowAutoRedirect = allowAutoRedirect })
 			{
 				Timeout = TimeSpan.FromSeconds(15)
 			};
 			client.DefaultRequestHeaders.UserAgent.ParseAdd("DiscordQuestStudio/" + AppVersion);
 			return client;
+		}
+
+		private void SetSettingsUpdateBadge(bool hasUpdate)
+		{
+			if (_navSettingsBadge == null) return;
+			var box = _navSettingsBadge.Parent as Border;
+			if (hasUpdate)
+			{
+				_navSettingsBadge.Text = "NEW";
+				_navSettingsBadge.Foreground = GetFrozenBrush(Color.FromRgb(134, 239, 172));
+				if (box != null)
+				{
+					box.Background = GetFrozenBrush(Color.FromArgb(40, 34, 197, 94));
+					box.Visibility = Visibility.Visible;
+				}
+			}
+			else if (box != null)
+			{
+				box.Visibility = Visibility.Collapsed;
+			}
+		}
+
+		private static string ExtractTagFromReleaseUrl(string url)
+		{
+			if (string.IsNullOrWhiteSpace(url)) return null;
+			var m = Regex.Match(url, @"/releases/tag/([^""'<\s\?/#]+)");
+			if (!m.Success) return null;
+			string rawTag = m.Groups[1].Value;
+			try { return Uri.UnescapeDataString(rawTag); }
+			catch { return rawTag; }
+		}
+
+		private static void BuildReleaseInfoFromTag(string tag, out string htmlUrl, out string exeUrl)
+		{
+			string escaped = Uri.EscapeDataString(tag);
+			htmlUrl = GitHubRepoUrl + "/releases/tag/" + escaped;
+			exeUrl = GitHubRepoUrl + "/releases/download/" + escaped + "/DiscordQuestStudio.exe";
+		}
+
+		private async Task<Tuple<string, string, string>> ResolveLatestReleaseAsync()
+		{
+			// 1. Primary: GitHub web /releases/latest HEAD redirect (avoids unauthenticated api.github.com 60/hr limit)
+			try
+			{
+				using (var req = new HttpRequestMessage(HttpMethod.Head, GitHubReleasesPageUrl))
+				using (var resp = await UpdateNoRedirectHttp.SendAsync(req))
+				{
+					Uri loc = resp.Headers.Location;
+					if (loc != null)
+					{
+						string locStr = loc.IsAbsoluteUri ? loc.ToString() : new Uri(new Uri(GitHubRepoUrl), loc).ToString();
+						string tag = ExtractTagFromReleaseUrl(locStr);
+						if (!string.IsNullOrEmpty(tag))
+						{
+							string htmlUrl, exeUrl;
+							BuildReleaseInfoFromTag(tag, out htmlUrl, out exeUrl);
+							return Tuple.Create(tag, htmlUrl, exeUrl);
+						}
+					}
+				}
+			}
+			catch { }
+
+			// 2. Fallback: GitHub releases.atom feed (also bypasses REST API rate limit)
+			try
+			{
+				string atom = await UpdateHttp.GetStringAsync(GitHubReleasesAtomUrl);
+				string tag = ExtractTagFromReleaseUrl(atom);
+				if (!string.IsNullOrEmpty(tag))
+				{
+					string htmlUrl, exeUrl;
+					BuildReleaseInfoFromTag(tag, out htmlUrl, out exeUrl);
+					return Tuple.Create(tag, htmlUrl, exeUrl);
+				}
+			}
+			catch { }
+
+			// 3. Final fallback: GitHub REST API
+			string json = await UpdateHttp.GetStringAsync(GitHubLatestReleaseApi);
+			var rel = _json.Deserialize<Dictionary<string, object>>(json);
+			if (rel == null) throw new Exception("Empty response from GitHub.");
+
+			string apiTag = GetStr(rel, "tag_name") ?? "";
+			string apiHtml = GetStr(rel, "html_url") ?? GitHubReleasesPageUrl;
+			string apiExe = null;
+			object assetsObj;
+			if (rel.TryGetValue("assets", out assetsObj) && assetsObj is IEnumerable && !(assetsObj is string))
+			{
+				foreach (var item in (IEnumerable)assetsObj)
+				{
+					var a = item as Dictionary<string, object>;
+					if (a == null) continue;
+					string name = GetStr(a, "name") ?? "";
+					string dl = GetStr(a, "browser_download_url");
+					if (string.Equals(name, "DiscordQuestStudio.exe", StringComparison.OrdinalIgnoreCase))
+					{
+						apiExe = dl;
+						break;
+					}
+					if (apiExe == null && name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+					{
+						apiExe = dl;
+					}
+				}
+			}
+			return Tuple.Create(apiTag, apiHtml, apiExe);
 		}
 
 		private static Version ParseCleanVersion(string raw)
@@ -2378,33 +2487,10 @@ namespace DiscordQuestStudio
 
 			try
 			{
-				string json = await UpdateHttp.GetStringAsync(GitHubLatestReleaseApi);
-				var rel = _json.Deserialize<Dictionary<string, object>>(json);
-				if (rel == null) throw new Exception("Empty response from GitHub.");
-
-				string tag = GetStr(rel, "tag_name") ?? "";
-				string htmlUrl = GetStr(rel, "html_url") ?? GitHubReleasesPageUrl;
-				string exeUrl = null;
-				object assetsObj;
-				if (rel.TryGetValue("assets", out assetsObj) && assetsObj is IEnumerable && !(assetsObj is string))
-				{
-					foreach (var item in (IEnumerable)assetsObj)
-					{
-						var a = item as Dictionary<string, object>;
-						if (a == null) continue;
-						string name = GetStr(a, "name") ?? "";
-						string dl = GetStr(a, "browser_download_url");
-						if (string.Equals(name, "DiscordQuestStudio.exe", StringComparison.OrdinalIgnoreCase))
-						{
-							exeUrl = dl;
-							break;
-						}
-						if (exeUrl == null && name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
-						{
-							exeUrl = dl;
-						}
-					}
-				}
+				var info = await ResolveLatestReleaseAsync();
+				string tag = info.Item1 ?? "";
+				string htmlUrl = info.Item2 ?? GitHubReleasesPageUrl;
+				string exeUrl = info.Item3;
 
 				_latestReleaseTag = tag;
 				_latestReleaseHtmlUrl = htmlUrl;
@@ -2418,16 +2504,19 @@ namespace DiscordQuestStudio
 					_updateStatusText.Text = "New update available: " + tag + " (you are on v" + AppVersion + ").";
 					_updateStatusText.Foreground = new SolidColorBrush(AccentGreen);
 					_btnInstallUpdate.Visibility = string.IsNullOrEmpty(exeUrl) ? Visibility.Collapsed : Visibility.Visible;
+					_btnInstallUpdate.IsEnabled = true;
 					_btnOpenRelease.Visibility = Visibility.Visible;
+					SetSettingsUpdateBadge(true);
 					ShowToast("success", "Update " + tag + " is available! Open Settings -> App Updates to install.");
 					AppendLog("UPDATE", "New version available on GitHub: " + tag);
 				}
-				else if (!silent)
+				else
 				{
 					_updateStatusText.Text = "You are up to date (latest: " + (string.IsNullOrEmpty(tag) ? "v" + AppVersion : tag) + ").";
 					_updateStatusText.Foreground = new SolidColorBrush(AccentCyan);
 					_btnInstallUpdate.Visibility = Visibility.Collapsed;
 					_btnOpenRelease.Visibility = Visibility.Visible;
+					SetSettingsUpdateBadge(false);
 				}
 			}
 			catch (Exception ex)
@@ -2436,6 +2525,7 @@ namespace DiscordQuestStudio
 				{
 					_updateStatusText.Text = "Could not check updates: " + ex.Message;
 					_updateStatusText.Foreground = new SolidColorBrush(AccentAmber);
+					_btnOpenRelease.Visibility = Visibility.Visible;
 				}
 			}
 			finally
@@ -2482,7 +2572,7 @@ namespace DiscordQuestStudio
 
 					string batPath = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "qstudio_update_" + Guid.NewGuid().ToString("N") + ".cmd");
 					string script = "@echo off\r\n"
-						+ "for /L %%i in (1,1,6) do (\r\n"
+						+ "for /L %%i in (1,1,12) do (\r\n"
 						+ "  ping 127.0.0.1 -n 2 > nul\r\n"
 						+ "  move /Y \"" + stagedPath + "\" \"" + currentExe + "\" > nul 2>&1 && goto launch\r\n"
 						+ ")\r\n"
@@ -2510,6 +2600,8 @@ namespace DiscordQuestStudio
 					File.WriteAllBytes(dlOut, bytes);
 					_updateStatusText.Text = "Saved update to: " + dlOut;
 					_updateStatusText.Foreground = new SolidColorBrush(AccentGreen);
+					_btnInstallUpdate.IsEnabled = true;
+					_btnCheckUpdates.IsEnabled = true;
 					try { Process.Start("explorer.exe", "/select,\"" + dlOut + "\""); } catch { }
 				}
 			}
