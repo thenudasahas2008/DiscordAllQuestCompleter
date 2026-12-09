@@ -57,7 +57,7 @@ namespace DiscordQuestStudio
 
 	public class StudioWindow : Window
 	{
-		private const string AppVersion = "3.11.2";
+		private const string AppVersion = "3.11.3";
 		private const string GitHubRepoUrl = "https://github.com/thenudasahas2008/DiscordAllQuestCompleter";
 		private const string GitHubLatestReleaseApi = "https://api.github.com/repos/thenudasahas2008/DiscordAllQuestCompleter/releases/latest";
 		private const string GitHubReleasesPageUrl = GitHubRepoUrl + "/releases/latest";
@@ -120,6 +120,8 @@ namespace DiscordQuestStudio
 		private string _latestReleaseTag;
 		private string _latestDownloadUrl;
 		private string _latestReleaseHtmlUrl = GitHubReleasesPageUrl;
+		private string _promptedUpdateTag;
+		private Window _activeUpdateModal;
 		private TaskCompletionSource<bool> _stopAckTcs;
 		private CancellationTokenSource _keepaliveCts;
 
@@ -2507,8 +2509,13 @@ namespace DiscordQuestStudio
 					_btnInstallUpdate.IsEnabled = true;
 					_btnOpenRelease.Visibility = Visibility.Visible;
 					SetSettingsUpdateBadge(true);
-					ShowToast("success", "Update " + tag + " is available! Open Settings -> App Updates to install.");
+					ShowToast("success", "Update " + tag + " is available!");
 					AppendLog("UPDATE", "New version available on GitHub: " + tag);
+					if (!_isShuttingDown && !string.IsNullOrEmpty(exeUrl) && !string.Equals(_promptedUpdateTag, tag, StringComparison.OrdinalIgnoreCase))
+					{
+						_promptedUpdateTag = tag;
+						ShowUpdatePromptDialog(tag, htmlUrl, exeUrl);
+					}
 				}
 				else
 				{
@@ -2534,13 +2541,151 @@ namespace DiscordQuestStudio
 			}
 		}
 
-		private async Task InstallUpdateAsync()
+		private void ShowUpdatePromptDialog(string tag, string htmlUrl, string exeUrl)
 		{
-			if (string.IsNullOrEmpty(_latestDownloadUrl)) return;
-			_btnInstallUpdate.IsEnabled = false;
-			_btnCheckUpdates.IsEnabled = false;
-			_updateStatusText.Text = "Downloading " + _latestReleaseTag + "...";
+			if (_activeUpdateModal != null) return;
+
+			var dlg = new Window
+			{
+				Title = "Update Available",
+				Owner = this,
+				WindowStartupLocation = WindowStartupLocation.CenterOwner,
+				WindowStyle = WindowStyle.None,
+				AllowsTransparency = true,
+				Background = Brushes.Transparent,
+				ShowInTaskbar = false,
+				Width = 440,
+				SizeToContent = SizeToContent.Height,
+				ResizeMode = ResizeMode.NoResize
+			};
+			_activeUpdateModal = dlg;
+			dlg.Closed += (s, e) => { if (_activeUpdateModal == dlg) _activeUpdateModal = null; };
+
+			var card = new Border
+			{
+				Background = new SolidColorBrush(BgPanel),
+				BorderBrush = new SolidColorBrush(BorderSubtle),
+				BorderThickness = new Thickness(1),
+				CornerRadius = new CornerRadius(14),
+				Padding = new Thickness(20),
+				Margin = new Thickness(12)
+			};
+			card.Effect = new DropShadowEffect { Color = Colors.Black, BlurRadius = 22, ShadowDepth = 4, Opacity = 0.55 };
+
+			var root = new StackPanel();
+
+			// Header row
+			var header = new Grid { Margin = new Thickness(0, 0, 0, 12) };
+			header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+			header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+			header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+			var logo = BuildStudioLogo(34, 9, false);
+			logo.Margin = new Thickness(0, 0, 12, 0);
+			Grid.SetColumn(logo, 0);
+			header.Children.Add(logo);
+
+			var titleStack = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+			titleStack.Children.Add(new TextBlock { Text = "New Update Available", FontSize = 15.5, FontWeight = FontWeights.Bold, Foreground = new SolidColorBrush(TextPrimary) });
+			titleStack.Children.Add(new TextBlock { Text = "Current: v" + AppVersion + "  ->  Latest: " + tag, FontSize = 11.5, Foreground = new SolidColorBrush(TextMuted), Margin = new Thickness(0, 2, 0, 0) });
+			Grid.SetColumn(titleStack, 1);
+			header.Children.Add(titleStack);
+
+			var badge = new Border
+			{
+				Background = new SolidColorBrush(Color.FromArgb(36, 34, 197, 94)),
+				BorderBrush = new SolidColorBrush(Color.FromArgb(90, 34, 197, 94)),
+				BorderThickness = new Thickness(1),
+				CornerRadius = new CornerRadius(6),
+				Padding = new Thickness(8, 3, 8, 3),
+				VerticalAlignment = VerticalAlignment.Center,
+				Child = new TextBlock { Text = tag, FontSize = 11, FontWeight = FontWeights.Bold, Foreground = new SolidColorBrush(AccentGreen) }
+			};
+			Grid.SetColumn(badge, 2);
+			header.Children.Add(badge);
+			root.Children.Add(header);
+
+			root.Children.Add(new TextBlock
+			{
+				Text = "A newer release of Discord Quest Studio is ready. Click 'Update Now' to download and restart into " + tag + " automatically.",
+				FontSize = 12.5,
+				Foreground = new SolidColorBrush(TextPrimary),
+				TextWrapping = TextWrapping.Wrap,
+				LineHeight = 18,
+				Margin = new Thickness(0, 0, 0, 10)
+			});
+
+			var modalStatus = new TextBlock
+			{
+				Text = "",
+				FontSize = 11.5,
+				Foreground = new SolidColorBrush(AccentCyan),
+				TextWrapping = TextWrapping.Wrap,
+				Margin = new Thickness(0, 0, 0, 14),
+				Visibility = Visibility.Collapsed
+			};
+			root.Children.Add(modalStatus);
+
+			var btnRow = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
+			var btnLater = MakeButton("Later", BgCard, TextMuted, double.NaN, 34);
+			btnLater.Margin = new Thickness(0, 0, 8, 0);
+
+			var btnNotes = MakeButton("Release Notes", BgCard, TextPrimary, double.NaN, 34);
+			btnNotes.Margin = new Thickness(0, 0, 8, 0);
+
+			var btnUpdateNow = MakeButton("Update Now", AccentBlurple, Colors.White, double.NaN, 34);
+			btnUpdateNow.BorderThickness = new Thickness(0);
+
+			btnLater.Click += (s, e) => dlg.Close();
+			btnNotes.Click += (s, e) =>
+			{
+				try { Process.Start(new ProcessStartInfo { FileName = htmlUrl ?? GitHubReleasesPageUrl, UseShellExecute = true }); }
+				catch { }
+			};
+			btnUpdateNow.Click += async (s, e) =>
+			{
+				btnUpdateNow.IsEnabled = false;
+				btnLater.IsEnabled = false;
+				btnNotes.IsEnabled = false;
+				modalStatus.Visibility = Visibility.Visible;
+				modalStatus.Foreground = new SolidColorBrush(AccentCyan);
+				modalStatus.Text = "Downloading " + tag + "...";
+				bool ok = await InstallUpdateAsync(msg =>
+				{
+					modalStatus.Visibility = Visibility.Visible;
+					modalStatus.Text = msg;
+				});
+				if (!ok)
+				{
+					modalStatus.Foreground = new SolidColorBrush(AccentRed);
+					btnUpdateNow.IsEnabled = true;
+					btnLater.IsEnabled = true;
+					btnNotes.IsEnabled = true;
+				}
+			};
+
+			btnRow.Children.Add(btnLater);
+			btnRow.Children.Add(btnNotes);
+			btnRow.Children.Add(btnUpdateNow);
+			root.Children.Add(btnRow);
+
+			card.Child = root;
+			dlg.Content = card;
+			card.MouseLeftButtonDown += (s, e) => { try { dlg.DragMove(); } catch { } };
+
+			try { dlg.Show(); }
+			catch { _activeUpdateModal = null; }
+		}
+
+		private async Task<bool> InstallUpdateAsync(Action<string> progressCallback = null)
+		{
+			if (string.IsNullOrEmpty(_latestDownloadUrl)) return false;
+			if (_btnInstallUpdate != null) _btnInstallUpdate.IsEnabled = false;
+			if (_btnCheckUpdates != null) _btnCheckUpdates.IsEnabled = false;
+			string dlMsg = "Downloading " + _latestReleaseTag + "...";
+			_updateStatusText.Text = dlMsg;
 			_updateStatusText.Foreground = new SolidColorBrush(AccentCyan);
+			if (progressCallback != null) progressCallback(dlMsg);
 
 			try
 			{
@@ -2565,7 +2710,9 @@ namespace DiscordQuestStudio
 
 				if (canReplaceInPlace)
 				{
-					_updateStatusText.Text = "Applying update and restarting...";
+					string applyMsg = "Applying update and restarting...";
+					_updateStatusText.Text = applyMsg;
+					if (progressCallback != null) progressCallback(applyMsg);
 					try { if (_keepaliveCts != null) _keepaliveCts.Cancel(); } catch { }
 					await StopQuestsAsync();
 					_cdp.Dispose();
@@ -2591,26 +2738,37 @@ namespace DiscordQuestStudio
 					});
 
 					_isShuttingDown = true;
+					if (_activeUpdateModal != null)
+					{
+						try { _activeUpdateModal.Close(); } catch { }
+					}
 					Application.Current.Shutdown();
+					return true;
 				}
 				else
 				{
 					string downloadsDir = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads");
 					string dlOut = System.IO.Path.Combine(downloadsDir, "DiscordQuestStudio-" + (_latestReleaseTag ?? "latest") + ".exe");
 					File.WriteAllBytes(dlOut, bytes);
-					_updateStatusText.Text = "Saved update to: " + dlOut;
+					string savedMsg = "Saved update to: " + dlOut;
+					_updateStatusText.Text = savedMsg;
 					_updateStatusText.Foreground = new SolidColorBrush(AccentGreen);
-					_btnInstallUpdate.IsEnabled = true;
-					_btnCheckUpdates.IsEnabled = true;
+					if (progressCallback != null) progressCallback(savedMsg);
+					if (_btnInstallUpdate != null) _btnInstallUpdate.IsEnabled = true;
+					if (_btnCheckUpdates != null) _btnCheckUpdates.IsEnabled = true;
 					try { Process.Start("explorer.exe", "/select,\"" + dlOut + "\""); } catch { }
+					return true;
 				}
 			}
 			catch (Exception ex)
 			{
-				_updateStatusText.Text = "Update download failed: " + ex.Message;
+				string errMsg = "Update download failed: " + ex.Message;
+				_updateStatusText.Text = errMsg;
 				_updateStatusText.Foreground = new SolidColorBrush(AccentRed);
-				_btnInstallUpdate.IsEnabled = true;
-				_btnCheckUpdates.IsEnabled = true;
+				if (progressCallback != null) progressCallback(errMsg);
+				if (_btnInstallUpdate != null) _btnInstallUpdate.IsEnabled = true;
+				if (_btnCheckUpdates != null) _btnCheckUpdates.IsEnabled = true;
+				return false;
 			}
 		}
 
