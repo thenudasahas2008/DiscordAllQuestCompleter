@@ -27,12 +27,28 @@ const ENCRYPTED_TOKEN_MARKER: &[u8] = b"dQw4w9WgXcQ:";
 const LEVELDB_TABLE_MAGIC: u64 = 0xdb47_7524_8b80_fb57;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SavedAccountRecord {
+    pub encrypted_token_b64: String,
+    pub user: UserProfile,
+    pub source: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SavedSession {
     pub version: u32,
     pub encrypted_token_b64: String,
     pub user: UserProfile,
     pub source: String,
     pub updated_at: String,
+    #[serde(default)]
+    pub accounts: Vec<SavedAccountRecord>,
+}
+
+#[derive(Debug, Clone)]
+pub struct LoadedAccount {
+    pub token: String,
+    pub user: UserProfile,
+    pub source: String,
 }
 
 #[derive(Debug, Clone)]
@@ -40,6 +56,7 @@ pub struct LoadedSession {
     pub token: String,
     pub user: UserProfile,
     pub source: String,
+    pub accounts: Vec<LoadedAccount>,
 }
 
 #[derive(Debug, Clone)]
@@ -208,26 +225,85 @@ pub fn load_saved_session() -> anyhow::Result<Option<LoadedSession>> {
     if token.trim().is_empty() {
         return Ok(None);
     }
+
+    let mut accounts = Vec::new();
+    let mut seen_ids = HashSet::new();
+    for rec in &saved.accounts {
+        if let Ok(enc) = STANDARD.decode(rec.encrypted_token_b64.trim()) {
+            if let Ok(dec) = dpapi_unprotect(&enc) {
+                if let Ok(tok) = String::from_utf8(dec) {
+                    let tok = tok.trim().to_string();
+                    if !tok.is_empty() && seen_ids.insert(rec.user.id.clone()) {
+                        accounts.push(LoadedAccount {
+                            token: tok,
+                            user: rec.user.clone(),
+                            source: rec.source.clone(),
+                        });
+                    }
+                }
+            }
+        }
+    }
+    if seen_ids.insert(saved.user.id.clone()) {
+        accounts.insert(
+            0,
+            LoadedAccount {
+                token: token.clone(),
+                user: saved.user.clone(),
+                source: saved.source.clone(),
+            },
+        );
+    }
+
     Ok(Some(LoadedSession {
         token,
         user: saved.user,
         source: saved.source,
+        accounts,
     }))
 }
 
-pub fn save_session(token: &str, user: &UserProfile, source: &str) -> anyhow::Result<PathBuf> {
+pub fn save_session(
+    token: &str,
+    user: &UserProfile,
+    source: &str,
+    extra_accounts: &[LoadedAccount],
+) -> anyhow::Result<PathBuf> {
     let path = session_file_path()?;
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
 
+    let mut records = Vec::new();
+    let mut seen_ids = HashSet::new();
     let encrypted = dpapi_protect(token.as_bytes())?;
+    let active_b64 = STANDARD.encode(&encrypted);
+    seen_ids.insert(user.id.clone());
+    records.push(SavedAccountRecord {
+        encrypted_token_b64: active_b64.clone(),
+        user: user.clone(),
+        source: source.to_string(),
+    });
+
+    for acc in extra_accounts {
+        if seen_ids.insert(acc.user.id.clone()) {
+            if let Ok(enc) = dpapi_protect(acc.token.as_bytes()) {
+                records.push(SavedAccountRecord {
+                    encrypted_token_b64: STANDARD.encode(enc),
+                    user: acc.user.clone(),
+                    source: acc.source.clone(),
+                });
+            }
+        }
+    }
+
     let payload = SavedSession {
-        version: 1,
-        encrypted_token_b64: STANDARD.encode(encrypted),
+        version: 2,
+        encrypted_token_b64: active_b64,
         user: user.clone(),
         source: source.to_string(),
         updated_at: Utc::now().to_rfc3339(),
+        accounts: records,
     };
     let json = serde_json::to_string_pretty(&payload)?;
     fs::write(&path, json)?;
@@ -287,7 +363,16 @@ pub fn discover_discord_tokens() -> (Vec<DiscoveredToken>, Vec<String>) {
             let Ok(bytes) = read_file_shared(&file_path) else {
                 continue;
             };
-            let blobs = extract_blobs_from_leveldb_file(&bytes);
+            let is_wal_log = file_path
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(|e| e.eq_ignore_ascii_case("log"))
+                .unwrap_or(false);
+            let mut blobs = extract_blobs_from_leveldb_file(&bytes);
+            if is_wal_log {
+                // WAL .log appends newer puts at the end; scan newest records first.
+                blobs.reverse();
+            }
             for blob_b64 in blobs {
                 if let Ok(token) = decrypt_discord_token_blob(&blob_b64, &master_key) {
                     if is_plausible_discord_token(&token) && seen_tokens.insert(token.clone()) {

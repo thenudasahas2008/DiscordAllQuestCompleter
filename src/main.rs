@@ -145,6 +145,11 @@ fn main() -> anyhow::Result<()> {
                         }
                         "refresh_quests" => engine_ref.send(EngineCmd::RefreshQuests),
                         "rediscover" => engine_ref.send(EngineCmd::RediscoverSession),
+                        "switch_account" => {
+                            if let Some(id) = msg.id {
+                                engine_ref.send(EngineCmd::SwitchAccount(id));
+                            }
+                        }
                         "start_all" => engine_ref.send(EngineCmd::StartAll),
                         "stop_all" => engine_ref.send(EngineCmd::StopAll),
                         "start_single" => {

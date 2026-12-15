@@ -9,6 +9,7 @@ use crate::discord::models::{
 use crate::session::{
     clear_saved_session, discover_discord_tokens, load_preferences, load_saved_session,
     patch_discord_devtools_settings, save_preferences, save_session, session_file_path,
+    LoadedAccount,
 };
 use crate::updater::{
     check_latest_release, download_and_stage_update, is_newer_version, APP_VERSION,
@@ -102,6 +103,7 @@ pub struct SharedAppState {
     pub gateway_connected: bool,
     pub is_refreshing: bool,
     pub user: Option<UserProfile>,
+    pub accounts: Vec<LoadedAccount>,
     pub token_source: Option<String>,
     pub session_path_hint: String,
     pub build_number: u64,
@@ -131,6 +133,7 @@ impl Default for SharedAppState {
             gateway_connected: false,
             is_refreshing: false,
             user: None,
+            accounts: Vec::new(),
             token_source: None,
             session_path_hint,
             build_number: DEFAULT_BUILD_NUMBER,
@@ -153,6 +156,16 @@ impl Default for SharedAppState {
             devtools_notes: Vec::new(),
         }
     }
+}
+
+#[derive(Serialize)]
+struct UiAccountDto<'a> {
+    id: &'a str,
+    username: &'a str,
+    display_name: String,
+    avatar_url: String,
+    source: &'a str,
+    is_active: bool,
 }
 
 #[derive(Serialize)]
@@ -191,6 +204,7 @@ struct UiSnapshotDto<'a> {
     gateway_connected: bool,
     is_refreshing: bool,
     user: Option<UiUserDto<'a>>,
+    accounts: Vec<UiAccountDto<'a>>,
     token_source: Option<&'a str>,
     session_path_hint: &'a str,
     build_number: u64,
@@ -205,19 +219,23 @@ struct UiSnapshotDto<'a> {
     devtools_notes: &'a [String],
 }
 
+fn avatar_url_for(u: &UserProfile) -> String {
+    match u.avatar.as_deref() {
+        Some(hash) if !hash.is_empty() => format!(
+            "https://cdn.discordapp.com/avatars/{}/{hash}.png?size=128",
+            u.id
+        ),
+        _ => {
+            let idx = u.id.parse::<u64>().unwrap_or(0) % 6;
+            format!("https://cdn.discordapp.com/embed/avatars/{idx}.png")
+        }
+    }
+}
+
 impl SharedAppState {
     pub fn to_ui_json(&self) -> String {
+        let active_id = self.user.as_ref().map(|u| u.id.as_str());
         let user_dto = self.user.as_ref().map(|u| {
-            let avatar_url = match u.avatar.as_deref() {
-                Some(hash) if !hash.is_empty() => format!(
-                    "https://cdn.discordapp.com/avatars/{}/{hash}.png?size=128",
-                    u.id
-                ),
-                _ => {
-                    let idx = u.id.parse::<u64>().unwrap_or(0) % 6;
-                    format!("https://cdn.discordapp.com/embed/avatars/{idx}.png")
-                }
-            };
             let title = u
                 .global_name
                 .as_deref()
@@ -228,9 +246,30 @@ impl SharedAppState {
                 id: &u.id,
                 username: &u.username,
                 display_name: title,
-                avatar_url,
+                avatar_url: avatar_url_for(u),
             }
         });
+        let accounts_dto: Vec<UiAccountDto<'_>> = self
+            .accounts
+            .iter()
+            .map(|a| {
+                let title = a
+                    .user
+                    .global_name
+                    .as_deref()
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(&a.user.username)
+                    .to_string();
+                UiAccountDto {
+                    id: &a.user.id,
+                    username: &a.user.username,
+                    display_name: title,
+                    avatar_url: avatar_url_for(&a.user),
+                    source: &a.source,
+                    is_active: active_id == Some(a.user.id.as_str()),
+                }
+            })
+            .collect();
 
         let mut quests_dto: Vec<UiQuestDto<'_>> = self
             .quests
@@ -304,6 +343,7 @@ impl SharedAppState {
             gateway_connected: self.gateway_connected,
             is_refreshing: self.is_refreshing,
             user: user_dto,
+            accounts: accounts_dto,
             token_source: self.token_source.as_deref(),
             session_path_hint: &self.session_path_hint,
             build_number: self.build_number,
@@ -349,6 +389,8 @@ pub enum EngineCmd {
     ClaimQuest(String),
     ClaimAllReady,
     RediscoverSession,
+    SwitchAccount(String),
+    MergeAccounts(Vec<LoadedAccount>),
     ManualToken(String),
     UpdateOptions(EngineOptions),
     SetTheme(usize),
@@ -401,6 +443,7 @@ async fn engine_loop(
     self_tx: mpsc::UnboundedSender<EngineCmd>,
 ) {
     let mut active: Option<ActiveContext> = None;
+    let mut known_accounts: Vec<LoadedAccount> = Vec::new();
     let mut batch_cancel_tx: Option<watch::Sender<bool>> = None;
     let mut quest_cancels: Arc<Mutex<HashMap<String, watch::Sender<bool>>>> =
         Arc::new(Mutex::new(HashMap::new()));
@@ -598,13 +641,23 @@ async fn engine_loop(
                         gw.close_cleanly().await;
                     }
                 }
-                active = bootstrap_session(&shared, &notify, &self_tx, false).await;
+                active = bootstrap_session(
+                    &shared,
+                    &notify,
+                    &self_tx,
+                    &mut known_accounts,
+                    None,
+                    false,
+                )
+                .await;
                 if let Some(ref act) = active {
                     let cl = act.client.clone();
                     let sh = Arc::clone(&shared);
                     let nf = Arc::clone(&notify);
                     let tx = self_tx.clone();
                     let att = Arc::clone(&attempted_auto_claims);
+                    let props = act.super_props.clone();
+                    let need_secondary_scan = known_accounts.len() <= 1;
                     tokio::spawn(async move {
                         if refresh_quests_inner(&cl, &sh, &nf).await {
                             let _ = tx.send(EngineCmd::RediscoverSession);
@@ -616,10 +669,20 @@ async fn engine_loop(
                                 let _ = tx.send(EngineCmd::StartAll);
                             }
                         }
+                        if need_secondary_scan {
+                            let extra = validate_leveldb_accounts_silently(&props).await;
+                            if !extra.is_empty() {
+                                let _ = tx.send(EngineCmd::MergeAccounts(extra));
+                            }
+                        }
                     });
                 }
             }
             EngineCmd::RediscoverSession => {
+                let prev_user_id = shared
+                    .lock()
+                    .ok()
+                    .and_then(|s| s.user.as_ref().map(|u| u.id.clone()));
                 batch_gen.fetch_add(1, Ordering::SeqCst);
                 stop_all_tasks(&mut batch_cancel_tx, &quest_cancels);
                 if let Some(act) = active.take() {
@@ -628,17 +691,111 @@ async fn engine_loop(
                     }
                 }
                 attempted_auto_claims.lock().await.clear();
+                known_accounts.retain(|a| a.source == "Manual Token");
                 let _ = clear_saved_session();
                 push_log(
                     &shared,
                     &notify,
                     "SESSION",
-                    "Cleared cached session.json; scanning Discord Desktop...",
+                    "Scanning Discord Desktop accounts...",
                     LogLevel::Info,
                 );
-                active = bootstrap_session(&shared, &notify, &self_tx, true).await;
+                active = bootstrap_session(
+                    &shared,
+                    &notify,
+                    &self_tx,
+                    &mut known_accounts,
+                    prev_user_id.as_deref(),
+                    true,
+                )
+                .await;
                 if active.is_some() {
                     let _ = self_tx.send(EngineCmd::RefreshQuests);
+                }
+            }
+            EngineCmd::SwitchAccount(target_id) => {
+                let already_active = shared
+                    .lock()
+                    .ok()
+                    .and_then(|s| s.user.as_ref().map(|u| u.id == target_id))
+                    .unwrap_or(false);
+                if already_active && active.is_some() {
+                    continue;
+                }
+                let Some(target) = known_accounts
+                    .iter()
+                    .find(|a| a.user.id == target_id)
+                    .cloned()
+                else {
+                    push_log(
+                        &shared,
+                        &notify,
+                        "AUTH",
+                        "Selected account not in cache; scanning Discord Desktop...",
+                        LogLevel::Info,
+                    );
+                    let _ = self_tx.send(EngineCmd::RediscoverSession);
+                    continue;
+                };
+
+                batch_gen.fetch_add(1, Ordering::SeqCst);
+                stop_all_tasks(&mut batch_cancel_tx, &quest_cancels);
+                if let Some(act) = active.take() {
+                    if let Some(gw) = act.gateway {
+                        gw.close_cleanly().await;
+                    }
+                }
+                attempted_auto_claims.lock().await.clear();
+                if let Ok(mut st) = shared.lock() {
+                    st.connection = ConnectionState::Connecting;
+                    st.status_detail = format!("Switching to @{}...", target.user.username);
+                    st.quests.clear();
+                    st.live_seconds_done.clear();
+                    st.active_quest_ids.clear();
+                    st.manual_claim_ids.clear();
+                    st.running_batch = false;
+                }
+                notify();
+
+                let build_num = shared
+                    .lock()
+                    .map(|s| s.build_number)
+                    .unwrap_or(DEFAULT_BUILD_NUMBER);
+                let props = SuperProperties::desktop_default(build_num);
+                if let Some(act) = try_connect_with_token(
+                    &target.token,
+                    &target.source,
+                    props,
+                    &mut known_accounts,
+                    &shared,
+                    &notify,
+                )
+                .await
+                {
+                    active = Some(act);
+                    let _ = self_tx.send(EngineCmd::RefreshQuests);
+                } else {
+                    known_accounts.retain(|a| a.user.id != target_id);
+                    sync_accounts_to_shared(&known_accounts, &shared);
+                    notify();
+                    let _ = self_tx.send(EngineCmd::RediscoverSession);
+                }
+            }
+            EngineCmd::MergeAccounts(extra) => {
+                let before = known_accounts.len();
+                merge_into_accounts(&mut known_accounts, extra, &shared);
+                if known_accounts.len() > before {
+                    if let Some(ref act) = active {
+                        if let Some(cur_user) = shared.lock().ok().and_then(|s| s.user.clone()) {
+                            let src = shared
+                                .lock()
+                                .ok()
+                                .and_then(|s| s.token_source.clone())
+                                .unwrap_or_else(|| "Discord LevelDB".to_string());
+                            let _ = save_session(&act.token, &cur_user, &src, &known_accounts);
+                        }
+                    }
+                    notify();
                 }
             }
             EngineCmd::ManualToken(token) => {
@@ -666,8 +823,15 @@ async fn engine_loop(
                     .map(|s| s.build_number)
                     .unwrap_or(DEFAULT_BUILD_NUMBER);
                 let props = SuperProperties::desktop_default(build_num);
-                if let Some(act) =
-                    try_connect_with_token(&trimmed, "Manual Token", props, &shared, &notify).await
+                if let Some(act) = try_connect_with_token(
+                    &trimmed,
+                    "Manual Token",
+                    props,
+                    &mut known_accounts,
+                    &shared,
+                    &notify,
+                )
+                .await
                 {
                     active = Some(act);
                     let _ = self_tx.send(EngineCmd::RefreshQuests);
@@ -986,10 +1150,54 @@ async fn resolve_build_number(shared: &Arc<Mutex<SharedAppState>>, notify: &Stat
     num
 }
 
+fn sync_accounts_to_shared(accounts: &[LoadedAccount], shared: &Arc<Mutex<SharedAppState>>) {
+    if let Ok(mut st) = shared.lock() {
+        st.accounts = accounts.to_vec();
+    }
+}
+
+fn merge_into_accounts(
+    known: &mut Vec<LoadedAccount>,
+    incoming: Vec<LoadedAccount>,
+    shared: &Arc<Mutex<SharedAppState>>,
+) {
+    for acc in incoming {
+        if let Some(existing) = known.iter_mut().find(|x| x.user.id == acc.user.id) {
+            existing.token = acc.token;
+            existing.user = acc.user;
+            existing.source = acc.source;
+        } else {
+            known.push(acc);
+        }
+    }
+    sync_accounts_to_shared(known, shared);
+}
+
+async fn validate_leveldb_accounts_silently(super_props: &SuperProperties) -> Vec<LoadedAccount> {
+    let (candidates, _) = tokio::task::spawn_blocking(discover_discord_tokens)
+        .await
+        .unwrap_or_else(|_| (Vec::new(), Vec::new()));
+    let futs = candidates.into_iter().map(|cand| {
+        let props = super_props.clone();
+        async move {
+            let client = DiscordClient::new(&cand.token, props).ok()?;
+            let user = client.get_current_user().await.ok()?;
+            Some(LoadedAccount {
+                token: cand.token,
+                user,
+                source: cand.source,
+            })
+        }
+    });
+    join_all(futs).await.into_iter().flatten().collect()
+}
+
 async fn bootstrap_session(
     shared: &Arc<Mutex<SharedAppState>>,
     notify: &StateNotifier,
     self_tx: &mpsc::UnboundedSender<EngineCmd>,
+    known_accounts: &mut Vec<LoadedAccount>,
+    previous_user_id: Option<&str>,
     force_rediscover: bool,
 ) -> Option<ActiveContext> {
     if let Ok(mut st) = shared.lock() {
@@ -1040,6 +1248,7 @@ async fn bootstrap_session(
     if !force_rediscover {
         match load_saved_session() {
             Ok(Some(saved)) => {
+                merge_into_accounts(known_accounts, saved.accounts.clone(), shared);
                 if let Ok(mut st) = shared.lock() {
                     st.connection = ConnectionState::Connecting;
                     st.status_detail = "Verifying saved session...".to_string();
@@ -1051,7 +1260,21 @@ async fn bootstrap_session(
                 if let Ok(client) = DiscordClient::new(&saved.token, super_props.clone()) {
                     match client.get_current_user().await {
                         Ok(fresh_user) => {
-                            let _ = save_session(&saved.token, &fresh_user, &saved.source);
+                            merge_into_accounts(
+                                known_accounts,
+                                vec![LoadedAccount {
+                                    token: saved.token.clone(),
+                                    user: fresh_user.clone(),
+                                    source: saved.source.clone(),
+                                }],
+                                shared,
+                            );
+                            let _ = save_session(
+                                &saved.token,
+                                &fresh_user,
+                                &saved.source,
+                                known_accounts,
+                            );
                             push_log(
                                 shared,
                                 notify,
@@ -1083,6 +1306,8 @@ async fn bootstrap_session(
                                 "Saved token returned 401 Unauthorized; re-discovering...",
                                 LogLevel::Warn,
                             );
+                            known_accounts.retain(|a| a.user.id != saved.user.id);
+                            sync_accounts_to_shared(known_accounts, shared);
                             let _ = clear_saved_session();
                         }
                         Err(e) => {
@@ -1129,18 +1354,129 @@ async fn bootstrap_session(
         st.discovery_notes = notes;
     }
 
-    for cand in candidates {
-        if let Some(act) = try_connect_with_token(
-            &cand.token,
-            &cand.source,
-            super_props.clone(),
-            shared,
-            notify,
-        )
-        .await
-        {
-            return Some(act);
+    // Validate ALL unique LevelDB candidate tokens in parallel so multi-account switcher discovers every account.
+    let futs = candidates.into_iter().map(|cand| {
+        let props = super_props.clone();
+        async move {
+            let client = match DiscordClient::new(&cand.token, props) {
+                Ok(c) => c,
+                Err(e) => return Err((cand.source, false, e.to_string())),
+            };
+            match client.get_current_user().await {
+                Ok(user) => Ok((cand, user, client)),
+                Err(DiscordApiError::Unauthorized) => {
+                    Err((cand.source, true, "401 Unauthorized".to_string()))
+                }
+                Err(e) => Err((cand.source, false, e.to_string())),
+            }
         }
+    });
+    let validated = join_all(futs).await;
+
+    let mut discovered_valid: Vec<(LoadedAccount, DiscordClient)> = Vec::new();
+    let mut last_api_err: Option<String> = None;
+    for item in validated {
+        match item {
+            Ok((cand, user, client)) => {
+                if !discovered_valid.iter().any(|(a, _)| a.user.id == user.id) {
+                    discovered_valid.push((
+                        LoadedAccount {
+                            token: cand.token,
+                            user,
+                            source: cand.source,
+                        },
+                        client,
+                    ));
+                }
+            }
+            Err((src, true, _)) => {
+                push_log(
+                    shared,
+                    notify,
+                    "AUTH",
+                    &format!("Candidate from {src} rejected (401 Unauthorized)."),
+                    LogLevel::Warn,
+                );
+            }
+            Err((src, false, msg)) => {
+                last_api_err = Some(format!("Validation failed for {src}: {msg}"));
+            }
+        }
+    }
+
+    let leveldb_accounts: Vec<LoadedAccount> =
+        discovered_valid.iter().map(|(a, _)| a.clone()).collect();
+    merge_into_accounts(known_accounts, leveldb_accounts, shared);
+
+    if !known_accounts.is_empty() {
+        // Choose target account:
+        // If re-scanning from a previous account and another valid account exists, switch to it
+        // cleanly even if Discord Desktop hasn't flushed its updated active `token` key to disk yet.
+        let chosen_idx = if let Some(prev_id) = previous_user_id {
+            if let Some(pos) = known_accounts.iter().position(|a| a.user.id == prev_id) {
+                if known_accounts.len() > 1 {
+                    (pos + 1) % known_accounts.len()
+                } else {
+                    0
+                }
+            } else {
+                0
+            }
+        } else {
+            0
+        };
+
+        let chosen = known_accounts[chosen_idx].clone();
+        let client = discovered_valid
+            .into_iter()
+            .find(|(a, _)| a.user.id == chosen.user.id)
+            .map(|(_, c)| c)
+            .or_else(|| DiscordClient::new(&chosen.token, super_props.clone()).ok());
+
+        if let Some(client) = client {
+            if let Err(e) = save_session(
+                &chosen.token,
+                &chosen.user,
+                &chosen.source,
+                known_accounts,
+            ) {
+                push_log(
+                    shared,
+                    notify,
+                    "WARN",
+                    &format!("Authenticated, but failed to write session.json: {e}"),
+                    LogLevel::Warn,
+                );
+            } else {
+                push_log(
+                    shared,
+                    notify,
+                    "SESSION",
+                    &format!(
+                        "Connected @{} ({} account(s) ready)",
+                        chosen.user.username,
+                        known_accounts.len()
+                    ),
+                    LogLevel::Success,
+                );
+            }
+            return Some(
+                finalize_connected(
+                    client,
+                    &chosen.token,
+                    chosen.user,
+                    &chosen.source,
+                    super_props,
+                    shared,
+                    notify,
+                )
+                .await,
+            );
+        }
+    }
+
+    if let Some(err_msg) = last_api_err {
+        push_log(shared, notify, "ERROR", &err_msg, LogLevel::Error);
     }
 
     if let Ok(mut st) = shared.lock() {
@@ -1163,13 +1499,23 @@ async fn try_connect_with_token(
     token: &str,
     source: &str,
     super_props: SuperProperties,
+    known_accounts: &mut Vec<LoadedAccount>,
     shared: &Arc<Mutex<SharedAppState>>,
     notify: &StateNotifier,
 ) -> Option<ActiveContext> {
     let client = DiscordClient::new(token, super_props.clone()).ok()?;
     match client.get_current_user().await {
         Ok(user) => {
-            if let Err(e) = save_session(token, &user, source) {
+            merge_into_accounts(
+                known_accounts,
+                vec![LoadedAccount {
+                    token: token.to_string(),
+                    user: user.clone(),
+                    source: source.to_string(),
+                }],
+                shared,
+            );
+            if let Err(e) = save_session(token, &user, source, known_accounts) {
                 push_log(
                     shared,
                     notify,

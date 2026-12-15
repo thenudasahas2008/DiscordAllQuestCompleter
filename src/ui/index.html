@@ -891,6 +891,88 @@
     text-overflow: ellipsis;
     color: var(--muted);
   }
+
+  /* Multi-account switcher pills */
+  .acct-switcher {
+    margin-top: 10px;
+    padding-top: 9px;
+    border-top: 1px solid rgba(255, 255, 255, 0.07);
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+
+  .acct-switcher-title {
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    color: var(--muted);
+    text-transform: uppercase;
+  }
+
+  .acct-pill {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 7px;
+    width: 100%;
+    padding: 5px 8px;
+    border-radius: 9px;
+    border: 1px solid rgba(255, 255, 255, 0.07);
+    background: rgba(255, 255, 255, 0.03);
+    color: var(--text);
+    font-size: 11.5px;
+    cursor: pointer;
+    transition: all 0.14s ease;
+    text-align: left;
+  }
+
+  .acct-pill:hover {
+    border-color: var(--border-strong);
+    background: var(--bg-elevated);
+  }
+
+  .acct-pill.active {
+    border-color: var(--accent);
+    background: color-mix(in srgb, var(--accent) 18%, transparent);
+  }
+
+  .acct-pill-left {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    min-width: 0;
+  }
+
+  .acct-mini-avatar {
+    width: 20px;
+    height: 20px;
+    border-radius: 50%;
+    flex-shrink: 0;
+    object-fit: cover;
+  }
+
+  .acct-mini-name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-weight: 600;
+  }
+
+  .acct-pill-tag {
+    font-size: 9.5px;
+    font-weight: 700;
+    padding: 1px 6px;
+    border-radius: 999px;
+    flex-shrink: 0;
+    color: var(--muted);
+    background: rgba(255, 255, 255, 0.06);
+  }
+
+  .acct-pill.active .acct-pill-tag {
+    color: #fff;
+    background: var(--accent);
+  }
 </style>
 </head>
 <body>
@@ -1117,12 +1199,30 @@ function render() {
     </div>
   ` : `<div style="font-size:12px;color:var(--muted);">${esc(st.status_detail)}</div>`;
 
-  const profSig = st.connection + "|" + st.gateway_connected + "|" + (st.user ? st.user.id + st.user.display_name + st.user.username + st.user.avatar_url : st.status_detail);
+  const accountsList = Array.isArray(st.accounts) ? st.accounts : [];
+  const switcherHtml = accountsList.length > 1 ? `
+    <div class="acct-switcher">
+      <div class="acct-switcher-title">Accounts (${accountsList.length})</div>
+      ${accountsList.map(a => `
+        <button class="acct-pill ${a.is_active ? 'active' : ''}" onclick="sendIpc({cmd:'switch_account',id:'${esc(a.id)}'})" title="Switch to @${esc(a.username)}">
+          <span class="acct-pill-left">
+            <img class="acct-mini-avatar" src="${esc(a.avatar_url)}" alt=""/>
+            <span class="acct-mini-name">@${esc(a.username)}</span>
+          </span>
+          <span class="acct-pill-tag">${a.is_active ? 'Active' : 'Switch'}</span>
+        </button>
+      `).join("")}
+    </div>
+  ` : "";
+
+  const acctSig = accountsList.map(a => `${a.id}:${a.is_active}:${a.username}`).join(",");
+  const profSig = st.connection + "|" + st.gateway_connected + "|" + (st.user ? st.user.id + st.user.display_name + st.user.username + st.user.avatar_url : st.status_detail) + "|" + acctSig;
   if (profSig !== lastProfileSig) {
     lastProfileSig = profSig;
     document.getElementById("profile-card").innerHTML = `
       <div class="status-pills">${connPill}${gwPill}</div>
       ${profileBody}
+      ${switcherHtml}
     `;
   }
 
@@ -1484,8 +1584,30 @@ function renderSettings(st) {
         ${st.devtools_notes?.length ? `<div style="color:var(--cyan)">DevTools settings.json enabled: ${esc(st.devtools_notes.join(", "))}</div>` : ""}
       </div>
       <div>
-        <button class="btn btn-primary" onclick="sendIpc({cmd:'rediscover'})">Re-Scan Discord Desktop (LevelDB + DPAPI)</button>
+        <button class="btn btn-primary" onclick="sendIpc({cmd:'rediscover'})">Re-Scan / Cycle Discord Accounts</button>
       </div>
+      ${Array.isArray(st.accounts) && st.accounts.length > 1 ? `
+        <div style="border-top:1px solid rgba(255,255,255,0.06);padding-top:10px;">
+          <div style="font-weight:600;margin-bottom:8px;">Detected Discord Accounts (${st.accounts.length})</div>
+          <div style="display:flex;flex-direction:column;gap:6px;">
+            ${st.accounts.map(a => `
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:7px 10px;border-radius:10px;background:rgba(255,255,255,0.03);border:1px solid ${a.is_active ? 'var(--accent)' : 'rgba(255,255,255,0.06)'};">
+                <div style="display:flex;align-items:center;gap:9px;min-width:0;">
+                  <img src="${esc(a.avatar_url)}" style="width:26px;height:26px;border-radius:50%;object-fit:cover;"/>
+                  <div style="min-width:0;">
+                    <div style="font-weight:600;font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(a.display_name)} <span style="color:var(--muted);font-weight:400;">(@${esc(a.username)})</span></div>
+                    <div style="font-size:10.5px;color:var(--muted);">ID ${esc(a.id)} • ${esc(a.source)}</div>
+                  </div>
+                </div>
+                ${a.is_active
+                  ? `<span class="pill green">ACTIVE</span>`
+                  : `<button class="btn btn-primary btn-sm" onclick="sendIpc({cmd:'switch_account',id:'${esc(a.id)}'})">Switch</button>`
+                }
+              </div>
+            `).join("")}
+          </div>
+        </div>
+      ` : ""}
       <div style="border-top:1px solid rgba(255,255,255,0.06);padding-top:10px;">
         <div style="font-weight:600;margin-bottom:6px;">Manual Token Backup (if Discord Desktop is not installed)</div>
         <div style="display:flex;gap:8px;">
