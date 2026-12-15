@@ -1,0 +1,45 @@
+name: Release Windows Binary
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Run tests
+        env:
+          RUSTFLAGS: -D warnings
+        run: cargo test
+
+      - name: Build release executable
+        env:
+          RUSTFLAGS: -D warnings
+        run: cargo build --release
+
+      - name: Stage dual release asset names for backward-compatible auto-update
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item target\release\discord-quest-completer.exe dist\discord-quest-completer.exe -Force
+          Copy-Item target\release\discord-quest-completer.exe dist\DiscordQuestStudio.exe -Force
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/discord-quest-completer.exe
+            dist/DiscordQuestStudio.exe
+          generate_release_notes: true
