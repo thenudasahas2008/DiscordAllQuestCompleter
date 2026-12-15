@@ -8,12 +8,14 @@ mod updater;
 use engine::{EngineCmd, EngineHandle, EngineOptions, StateNotifier};
 use serde::Deserialize;
 use std::sync::Arc;
+use std::time::Duration;
 use tao::{
     dpi::LogicalSize,
     event::{Event, WindowEvent},
     event_loop::{ControlFlow, EventLoopBuilder},
     window::{Icon, WindowBuilder},
 };
+use tokio::sync::oneshot;
 use tracing_subscriber::EnvFilter;
 use updater::open_url_in_browser_or_discord;
 use wry::{PageLoadEvent, WebContext, WebViewBuilder};
@@ -95,7 +97,6 @@ fn main() -> anyhow::Result<()> {
         .build(&window)?;
 
     let engine_ref = engine.clone();
-    let _runtime_guard = runtime;
 
     event_loop.run(move |event, _, control_flow| {
         *control_flow = ControlFlow::Wait;
@@ -105,8 +106,7 @@ fn main() -> anyhow::Result<()> {
                 event: WindowEvent::CloseRequested,
                 ..
             } => {
-                engine_ref.send(EngineCmd::Shutdown);
-                *control_flow = ControlFlow::Exit;
+                shutdown_and_exit(&engine_ref, &runtime, control_flow);
             }
             Event::UserEvent(UserEvent::StateDirty) => {
                 if let Ok(st) = engine_ref.state.lock() {
@@ -124,8 +124,7 @@ fn main() -> anyhow::Result<()> {
                         "minimize" => window.set_minimized(true),
                         "toggle_maximize" => window.set_maximized(!window.is_maximized()),
                         "close" => {
-                            engine_ref.send(EngineCmd::Shutdown);
-                            *control_flow = ControlFlow::Exit;
+                            shutdown_and_exit(&engine_ref, &runtime, control_flow);
                         }
                         "refresh_quests" => engine_ref.send(EngineCmd::RefreshQuests),
                         "rediscover" => engine_ref.send(EngineCmd::RediscoverSession),
@@ -182,6 +181,20 @@ fn main() -> anyhow::Result<()> {
             _ => {}
         }
     });
+}
+
+fn shutdown_and_exit(
+    engine: &EngineHandle,
+    runtime: &tokio::runtime::Runtime,
+    control_flow: &mut ControlFlow,
+) {
+    let (ack_tx, ack_rx) = oneshot::channel();
+    engine.send(EngineCmd::Shutdown(Some(ack_tx)));
+    runtime.block_on(async {
+        let _ = tokio::time::timeout(Duration::from_millis(1000), ack_rx).await;
+    });
+    *control_flow = ControlFlow::Exit;
+    std::process::exit(0);
 }
 
 fn create_brand_icon() -> Option<Icon> {

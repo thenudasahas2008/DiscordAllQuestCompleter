@@ -18,9 +18,10 @@ use futures_util::future::join_all;
 use rand::Rng;
 use serde::Serialize;
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{mpsc, oneshot, watch};
 
 const MAX_LOG_ENTRIES: usize = 300;
 const HEARTBEAT_INTERVAL_SECS: u64 = 20;
@@ -355,7 +356,7 @@ pub enum EngineCmd {
     SyncBuildNumber(u64),
     CheckUpdates(bool),
     InstallUpdate,
-    Shutdown,
+    Shutdown(Option<oneshot::Sender<()>>),
 }
 
 #[derive(Clone)]
@@ -405,16 +406,20 @@ async fn engine_loop(
         Arc::new(Mutex::new(HashMap::new()));
     let attempted_auto_claims: Arc<tokio::sync::Mutex<HashSet<String>>> =
         Arc::new(tokio::sync::Mutex::new(HashSet::new()));
+    let batch_gen = Arc::new(AtomicU64::new(0));
 
     while let Some(cmd) = rx.recv().await {
         match cmd {
-            EngineCmd::Shutdown => {
+            EngineCmd::Shutdown(ack) => {
+                batch_gen.fetch_add(1, Ordering::SeqCst);
                 stop_all_tasks(&mut batch_cancel_tx, &quest_cancels);
                 if let Some(act) = active.take() {
                     if let Some(gw) = act.gateway {
-                        gw.clear_presence();
-                        gw.shutdown();
+                        gw.close_cleanly().await;
                     }
+                }
+                if let Some(tx) = ack {
+                    let _ = tx.send(());
                 }
                 break;
             }
@@ -586,11 +591,11 @@ async fn engine_loop(
                 }
             }
             EngineCmd::Bootstrap => {
+                batch_gen.fetch_add(1, Ordering::SeqCst);
                 stop_all_tasks(&mut batch_cancel_tx, &quest_cancels);
                 if let Some(act) = active.take() {
                     if let Some(gw) = act.gateway {
-                        gw.clear_presence();
-                        gw.shutdown();
+                        gw.close_cleanly().await;
                     }
                 }
                 active = bootstrap_session(&shared, &notify, &self_tx, false).await;
@@ -615,11 +620,11 @@ async fn engine_loop(
                 }
             }
             EngineCmd::RediscoverSession => {
+                batch_gen.fetch_add(1, Ordering::SeqCst);
                 stop_all_tasks(&mut batch_cancel_tx, &quest_cancels);
                 if let Some(act) = active.take() {
                     if let Some(gw) = act.gateway {
-                        gw.clear_presence();
-                        gw.shutdown();
+                        gw.close_cleanly().await;
                     }
                 }
                 attempted_auto_claims.lock().await.clear();
@@ -637,11 +642,11 @@ async fn engine_loop(
                 }
             }
             EngineCmd::ManualToken(token) => {
+                batch_gen.fetch_add(1, Ordering::SeqCst);
                 stop_all_tasks(&mut batch_cancel_tx, &quest_cancels);
                 if let Some(act) = active.take() {
                     if let Some(gw) = act.gateway {
-                        gw.clear_presence();
-                        gw.shutdown();
+                        gw.close_cleanly().await;
                     }
                 }
                 attempted_auto_claims.lock().await.clear();
@@ -761,6 +766,7 @@ async fn engine_loop(
                 }
             }
             EngineCmd::StopAll => {
+                batch_gen.fetch_add(1, Ordering::SeqCst);
                 stop_all_tasks(&mut batch_cancel_tx, &quest_cancels);
                 if let Some(ref act) = active {
                     if let Some(ref gw) = act.gateway {
@@ -771,11 +777,12 @@ async fn engine_loop(
                     st.running_batch = false;
                     st.active_quest_ids.clear();
                 }
+                notify();
                 push_log(
                     &shared,
                     &notify,
                     "STOP",
-                    "Stopped active quest runner.",
+                    "Stopped active quest runner & cleared Discord presence.",
                     LogLevel::Warn,
                 );
             }
@@ -887,6 +894,9 @@ async fn engine_loop(
                     LogLevel::Info,
                 );
 
+                let my_gen = batch_gen.fetch_add(1, Ordering::SeqCst) + 1;
+                let gen_ref = Arc::clone(&batch_gen);
+
                 tokio::spawn(async move {
                     if concurrent {
                         let futs = queue.into_iter().map(|q| {
@@ -921,15 +931,17 @@ async fn engine_loop(
                         }
                     }
 
-                    if let Some(ref gw) = gateway {
-                        gw.clear_presence();
+                    if gen_ref.load(Ordering::SeqCst) == my_gen && !*b_rx.borrow() {
+                        if let Some(ref gw) = gateway {
+                            gw.clear_presence();
+                        }
+                        if let Ok(mut st) = sh.lock() {
+                            st.running_batch = false;
+                            st.active_quest_ids.clear();
+                        }
+                        let _ = refresh_quests_inner(&client, &sh, &nf).await;
+                        push_log(&sh, &nf, "DONE", "Quest queue finished.", LogLevel::Success);
                     }
-                    if let Ok(mut st) = sh.lock() {
-                        st.running_batch = false;
-                        st.active_quest_ids.clear();
-                    }
-                    let _ = refresh_quests_inner(&client, &sh, &nf).await;
-                    push_log(&sh, &nf, "DONE", "Quest queue finished.", LogLevel::Success);
                 });
             }
         }

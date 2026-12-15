@@ -41,7 +41,7 @@ enum GatewayCmd {
     SetPresence { app_id: String, app_name: String },
     RemovePresence { app_id: String },
     ClearPresence,
-    Shutdown,
+    ClearAndShutdown(oneshot::Sender<()>),
 }
 
 #[derive(Clone)]
@@ -150,9 +150,14 @@ impl GatewayHandle {
                             GatewayCmd::ClearPresence => {
                                 active_games.clear();
                                 let _ = send_presence_update(&mut write, &active_games).await;
+                                let _ = write.flush().await;
                             }
-                            GatewayCmd::Shutdown => {
+                            GatewayCmd::ClearAndShutdown(ack) => {
+                                active_games.clear();
+                                let _ = send_presence_update(&mut write, &active_games).await;
+                                let _ = write.flush().await;
                                 let _ = write.close().await;
+                                let _ = ack.send(());
                                 break;
                             }
                         }
@@ -228,8 +233,11 @@ impl GatewayHandle {
         self.snapshot.read().await.clone()
     }
 
-    pub fn shutdown(&self) {
-        let _ = self.tx.send(GatewayCmd::Shutdown);
+    pub async fn close_cleanly(&self) {
+        let (ack_tx, ack_rx) = oneshot::channel();
+        if self.tx.send(GatewayCmd::ClearAndShutdown(ack_tx)).is_ok() {
+            let _ = tokio::time::timeout(Duration::from_millis(800), ack_rx).await;
+        }
     }
 }
 
