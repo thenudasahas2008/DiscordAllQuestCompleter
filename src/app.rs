@@ -1,8 +1,8 @@
-use crate::discord::models::{NormalizedQuest, QuestState};
+use crate::discord::models::{NormalizedQuest, QuestState, TaskType};
 use crate::engine::{ConnectionState, EngineCmd, EngineHandle, LogLevel, SharedAppState};
 use crate::session::{load_preferences, save_preferences};
 use eframe::egui::{
-    self, Align, Color32, ColorImage, FontId, Layout, Margin, RichText, Rounding, Stroke,
+    self, Align, Color32, ColorImage, FontId, Label, Layout, Margin, RichText, Rounding, Stroke,
     TextureHandle, TextureOptions, Vec2,
 };
 
@@ -84,12 +84,19 @@ enum QuestFilter {
     All,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ViewLayout {
+    Grid,
+    List,
+}
+
 pub struct QuestStudioApp {
     _runtime: tokio::runtime::Runtime,
     engine: EngineHandle,
     theme_idx: usize,
     active_tab: ActiveTab,
     filter: QuestFilter,
+    layout_mode: ViewLayout,
     search: String,
     manual_token_input: String,
     avatar_texture: Option<(String, TextureHandle)>,
@@ -107,6 +114,7 @@ impl QuestStudioApp {
             theme_idx,
             active_tab: ActiveTab::Dashboard,
             filter: QuestFilter::Active,
+            layout_mode: ViewLayout::Grid,
             search: String::new(),
             manual_token_input: String::new(),
             avatar_texture: None,
@@ -158,7 +166,7 @@ impl eframe::App for QuestStudioApp {
         // Left Sidebar (Brand + Profile/Connection Card + Nav + Primary Actions)
         egui::SidePanel::left("left_sidebar")
             .resizable(false)
-            .exact_width(246.0)
+            .exact_width(244.0)
             .frame(
                 egui::Frame::none()
                     .fill(theme.bg_sidebar)
@@ -169,7 +177,7 @@ impl eframe::App for QuestStudioApp {
                 self.render_sidebar(ui, &snapshot, theme);
             });
 
-        // Bottom Live Status Bar (shows latest activity log with quick link to Activity Log tab)
+        // Bottom Live Status Strip
         egui::TopBottomPanel::bottom("status_strip")
             .frame(
                 egui::Frame::none()
@@ -181,7 +189,7 @@ impl eframe::App for QuestStudioApp {
                 self.render_bottom_status_strip(ui, &snapshot, theme);
             });
 
-        // Top Bar inside Main Area
+        // Top Header inside Main Area
         egui::TopBottomPanel::top("main_topbar")
             .frame(
                 egui::Frame::none()
@@ -193,7 +201,7 @@ impl eframe::App for QuestStudioApp {
                 self.render_topbar(ui, &snapshot, theme);
             });
 
-        // Central Main View
+        // Central View
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::none()
@@ -224,11 +232,10 @@ impl eframe::App for QuestStudioApp {
 
 impl QuestStudioApp {
     fn render_sidebar(&mut self, ui: &mut egui::Ui, st: &SharedAppState, t: ThemePalette) {
-        // Brand Header (Midnight Violet Logo Badge + Title)
+        // Brand Header
         ui.horizontal(|ui| {
             let (rect, _) = ui.allocate_exact_size(Vec2::splat(38.0), egui::Sense::hover());
-            ui.painter()
-                .rect_filled(rect, Rounding::same(10.0), t.accent);
+            ui.painter().rect_filled(rect, Rounding::same(10.0), t.accent);
             ui.painter().text(
                 rect.center(),
                 egui::Align2::CENTER_CENTER,
@@ -254,7 +261,7 @@ impl QuestStudioApp {
 
         ui.add_space(12.0);
 
-        // Profile & Connection Card
+        // Connection & Profile Card
         egui::Frame::none()
             .fill(t.bg_panel)
             .rounding(Rounding::same(10.0))
@@ -262,7 +269,7 @@ impl QuestStudioApp {
             .inner_margin(Margin::same(11.0))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ui.horizontal_wrapped(|ui| {
+                ui.horizontal(|ui| {
                     let (dot_col, bg_col, text) = match st.connection {
                         ConnectionState::Connecting => {
                             (ACCENT_AMBER, Color32::from_rgb(56, 40, 18), "Connecting")
@@ -500,7 +507,7 @@ impl QuestStudioApp {
     }
 
     fn render_dashboard(&mut self, ui: &mut egui::Ui, st: &SharedAppState, t: ThemePalette) {
-        // Hero Banner when any quest is running
+        // Hero Active Quest Banner
         if let Some(active_id) = st.active_quest_ids.iter().next() {
             if let Some(aq) = st.quests.iter().find(|q| &q.id == active_id) {
                 self.render_hero_banner(ui, aq, st, t);
@@ -508,7 +515,7 @@ impl QuestStudioApp {
             }
         }
 
-        // KPI Row (4 cards matching Midnight Violet dashboard)
+        // KPI Summary Row (even 4-column layout using egui::Ui::columns)
         let eligible = st
             .quests
             .iter()
@@ -525,46 +532,71 @@ impl QuestStudioApp {
             .filter(|q| q.state == QuestState::Claimed)
             .count();
 
-        let kpi_w = ((ui.available_width() - 30.0) / 4.0).max(120.0);
-        ui.horizontal(|ui| {
-            kpi_card(ui, kpi_w, "ELIGIBLE QUESTS", &eligible.to_string(), t.accent, t);
-            ui.add_space(10.0);
+        let runner_label = if !st.active_quest_ids.is_empty() {
+            "Running"
+        } else if st.connection == ConnectionState::Connected {
+            "Idle"
+        } else {
+            "Connecting"
+        };
+        let runner_sub = if !st.active_quest_ids.is_empty() {
+            format!("{} active", st.active_quest_ids.len())
+        } else if eligible > 0 {
+            "Ready to start".to_string()
+        } else {
+            "All caught up".to_string()
+        };
+        let runner_col = if !st.active_quest_ids.is_empty() {
+            t.accent_secondary
+        } else {
+            TEXT_PRIMARY
+        };
+
+        ui.columns(4, |cols| {
             kpi_card(
-                ui,
-                kpi_w,
+                &mut cols[0],
+                "ELIGIBLE",
+                &eligible.to_string(),
+                "Auto-completable",
+                t.accent,
+                t,
+            );
+            kpi_card(
+                &mut cols[1],
                 "READY TO CLAIM",
                 &ready_claim.to_string(),
+                "Completed rewards",
                 ACCENT_GREEN,
                 t,
             );
-            ui.add_space(10.0);
-            kpi_card(ui, kpi_w, "CLAIMED", &claimed.to_string(), ACCENT_CYAN, t);
-            ui.add_space(10.0);
-            let runner_label = if !st.active_quest_ids.is_empty() {
-                "Running"
-            } else if st.connection == ConnectionState::Connected {
-                "Idle"
-            } else {
-                "Connecting"
-            };
-            let runner_col = if !st.active_quest_ids.is_empty() {
-                t.accent_secondary
-            } else {
-                TEXT_PRIMARY
-            };
-            kpi_card(ui, kpi_w, "RUNNER STATE", runner_label, runner_col, t);
+            kpi_card(
+                &mut cols[2],
+                "CLAIMED",
+                &claimed.to_string(),
+                "Collected rewards",
+                ACCENT_CYAN,
+                t,
+            );
+            kpi_card(
+                &mut cols[3],
+                "RUNNER STATE",
+                runner_label,
+                &runner_sub,
+                runner_col,
+                t,
+            );
         });
 
         ui.add_space(12.0);
 
-        // Filter & Toggles Panel
+        // Filter & Toggles Bar
         egui::Frame::none()
             .fill(t.bg_panel)
             .rounding(Rounding::same(10.0))
             .stroke(Stroke::new(1.0_f32, t.border))
             .inner_margin(Margin::symmetric(12.0, 9.0))
             .show(ui, |ui| {
-                ui.horizontal_wrapped(|ui| {
+                ui.horizontal(|ui| {
                     let c_active = st
                         .quests
                         .iter()
@@ -575,14 +607,12 @@ impl QuestStudioApp {
                             )
                         })
                         .count();
-                    let c_comp = ready_claim;
-                    let c_claim = claimed;
+                    let c_all = st.quests.len();
                     let c_exp = st
                         .quests
                         .iter()
                         .filter(|q| q.state == QuestState::Expired)
                         .count();
-                    let c_all = st.quests.len();
 
                     filter_tab(
                         ui,
@@ -595,14 +625,14 @@ impl QuestStudioApp {
                         ui,
                         &mut self.filter,
                         QuestFilter::Completed,
-                        &format!("Ready to Claim ({c_comp})"),
+                        &format!("Ready to Claim ({ready_claim})"),
                         t,
                     );
                     filter_tab(
                         ui,
                         &mut self.filter,
                         QuestFilter::Claimed,
-                        &format!("Claimed ({c_claim})"),
+                        &format!("Claimed ({claimed})"),
                         t,
                     );
                     filter_tab(
@@ -621,26 +651,59 @@ impl QuestStudioApp {
                     );
 
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let list_sel = self.layout_mode == ViewLayout::List;
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    RichText::new("List")
+                                        .size(11.5)
+                                        .color(if list_sel { Color32::WHITE } else { TEXT_MUTED }),
+                                )
+                                .fill(if list_sel { t.accent } else { t.bg_card })
+                                .stroke(Stroke::new(1.0_f32, t.border))
+                                .rounding(Rounding::same(6.0)),
+                            )
+                            .clicked()
+                        {
+                            self.layout_mode = ViewLayout::List;
+                        }
+                        let grid_sel = self.layout_mode == ViewLayout::Grid;
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    RichText::new("Grid")
+                                        .size(11.5)
+                                        .color(if grid_sel { Color32::WHITE } else { TEXT_MUTED }),
+                                )
+                                .fill(if grid_sel { t.accent } else { t.bg_card })
+                                .stroke(Stroke::new(1.0_f32, t.border))
+                                .rounding(Rounding::same(6.0)),
+                            )
+                            .clicked()
+                        {
+                            self.layout_mode = ViewLayout::Grid;
+                        }
+
                         ui.add(
                             egui::TextEdit::singleline(&mut self.search)
                                 .hint_text("Search quests...")
-                                .desired_width(180.0),
+                                .desired_width(160.0),
                         );
                     });
                 });
 
                 ui.add_space(6.0);
-                ui.horizontal_wrapped(|ui| {
+                ui.horizontal(|ui| {
                     let mut opts = st.options.clone();
                     let mut changed = false;
                     changed |= ui
                         .checkbox(&mut opts.auto_enroll, "Auto-Enroll new quests")
                         .changed();
-                    ui.add_space(8.0);
+                    ui.add_space(10.0);
                     changed |= ui
                         .checkbox(&mut opts.concurrent_mode, "Concurrent mode")
                         .changed();
-                    ui.add_space(8.0);
+                    ui.add_space(10.0);
                     changed |= ui
                         .checkbox(&mut opts.auto_claim, "Auto-Claim rewards")
                         .changed();
@@ -652,9 +715,9 @@ impl QuestStudioApp {
 
         ui.add_space(10.0);
 
-        // 2-Column Responsive Quest Cards Grid
+        // Filter and sort quests (running -> fast video/activity -> desktop/stream -> interactive -> completed -> claimed)
         let query = self.search.trim().to_ascii_lowercase();
-        let filtered: Vec<&NormalizedQuest> = st
+        let mut filtered: Vec<&NormalizedQuest> = st
             .quests
             .iter()
             .filter(|q| {
@@ -681,6 +744,24 @@ impl QuestStudioApp {
             })
             .collect();
 
+        filtered.sort_by_key(|q| {
+            let is_running = st.active_quest_ids.contains(&q.id);
+            let group = if is_running {
+                0
+            } else if q.completed_at.is_none() && !q.expired && q.task_type.is_auto_completable() {
+                1 + q.task_type.execution_priority()
+            } else if q.completed_at.is_none() && !q.expired && q.task_type.is_interactive() {
+                6
+            } else if q.state == QuestState::Completed {
+                7
+            } else if q.state == QuestState::Claimed {
+                8
+            } else {
+                9
+            };
+            (group, q.seconds_needed)
+        });
+
         if filtered.is_empty() {
             ui.centered_and_justified(|ui| {
                 let msg = if st.connection == ConnectionState::Connecting {
@@ -695,26 +776,27 @@ impl QuestStudioApp {
             return;
         }
 
-        let avail_w = ui.available_width();
-        let cols = if avail_w >= 720.0 { 2 } else { 1 };
-        let gap = 10.0_f32;
-        let card_w = ((avail_w - gap * (cols as f32 - 1.0)) / cols as f32).max(260.0);
+        let use_two_cols =
+            self.layout_mode == ViewLayout::Grid && ui.available_width() >= 700.0;
 
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                for row in filtered.chunks(cols) {
-                    ui.horizontal(|ui| {
-                        for (idx, q) in row.iter().enumerate() {
-                            if idx > 0 {
-                                ui.add_space(gap);
+                if use_two_cols {
+                    for pair in filtered.chunks(2) {
+                        ui.columns(2, |cols| {
+                            self.render_quest_card(&mut cols[0], pair[0], st, t, true);
+                            if let Some(q2) = pair.get(1) {
+                                self.render_quest_card(&mut cols[1], q2, st, t, true);
                             }
-                            ui.allocate_ui(Vec2::new(card_w, 0.0), |ui| {
-                                self.render_quest_card(ui, q, st, t, card_w);
-                            });
-                        }
-                    });
-                    ui.add_space(gap);
+                        });
+                        ui.add_space(10.0);
+                    }
+                } else {
+                    for q in filtered {
+                        self.render_quest_card(ui, q, st, t, false);
+                        ui.add_space(8.0);
+                    }
                 }
             });
     }
@@ -742,28 +824,18 @@ impl QuestStudioApp {
             .stroke(Stroke::new(1.5_f32, t.accent))
             .inner_margin(Margin::symmetric(16.0, 12.0))
             .show(ui, |ui| {
+                ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
-                    ui.vertical(|ui| {
-                        ui.horizontal(|ui| {
-                            pill(ui, "ACTIVE QUEST", t.accent, Color32::WHITE);
-                            pill(ui, q.task_type.as_api_str(), t.bg_card, ACCENT_CYAN);
-                            if st.active_quest_ids.len() > 1 {
-                                pill(
-                                    ui,
-                                    &format!("+{} concurrent", st.active_quest_ids.len() - 1),
-                                    t.bg_card,
-                                    t.accent_secondary,
-                                );
-                            }
-                        });
-                        ui.add_space(4.0);
-                        ui.label(
-                            RichText::new(&q.name)
-                                .size(16.0)
-                                .strong()
-                                .color(TEXT_PRIMARY),
+                    pill(ui, "ACTIVE QUEST", t.accent, Color32::WHITE);
+                    pill(ui, short_task_label(&q.task_type), t.bg_card, ACCENT_CYAN);
+                    if st.active_quest_ids.len() > 1 {
+                        pill(
+                            ui,
+                            &format!("+{} concurrent", st.active_quest_ids.len() - 1),
+                            t.bg_card,
+                            t.accent_secondary,
                         );
-                    });
+                    }
 
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if ui
@@ -790,25 +862,39 @@ impl QuestStudioApp {
                     });
                 });
 
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(&q.name)
+                            .size(16.0)
+                            .strong()
+                            .color(TEXT_PRIMARY),
+                    );
+                    if !q.reward_name.is_empty() {
+                        ui.label(
+                            RichText::new(format!("• Reward: {}", q.reward_name))
+                                .size(12.0)
+                                .color(t.accent_secondary),
+                        );
+                    }
+                });
+
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
-                    let bw = (ui.available_width() - 180.0).max(160.0);
+                    let bw = (ui.available_width() - 165.0).max(160.0);
                     ui.add_sized(
-                        [bw, 14.0],
+                        [bw, 12.0],
                         egui::ProgressBar::new(frac)
                             .fill(t.accent)
                             .animate(true)
-                            .rounding(Rounding::same(7.0)),
+                            .rounding(Rounding::same(6.0)),
                     );
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.label(
-                            RichText::new(format!(
-                                "{pct:.1}% • {} left",
-                                format_duration(rem)
-                            ))
-                            .strong()
-                            .size(12.5)
-                            .color(TEXT_PRIMARY),
+                            RichText::new(format!("{pct:.1}% • {} left", format_duration(rem)))
+                                .strong()
+                                .size(12.5)
+                                .color(TEXT_PRIMARY),
                         );
                     });
                 });
@@ -821,7 +907,7 @@ impl QuestStudioApp {
         q: &NormalizedQuest,
         st: &SharedAppState,
         t: ThemePalette,
-        card_w: f32,
+        fixed_card_height: bool,
     ) {
         let is_running = st.active_quest_ids.contains(&q.id);
         let live_done = st
@@ -837,168 +923,201 @@ impl QuestStudioApp {
         let fraction = q.progress_fraction(Some(live_done));
         let pct = q.progress_percent_with(Some(live_done));
 
-        egui::Frame::none()
+        let frame = egui::Frame::none()
             .fill(t.bg_card)
             .rounding(Rounding::same(11.0))
             .stroke(Stroke::new(
                 if is_running { 1.5_f32 } else { 1.0_f32 },
                 if is_running { t.accent } else { t.border },
             ))
-            .inner_margin(Margin::symmetric(14.0, 12.0))
-            .show(ui, |ui| {
-                ui.set_width((card_w - 28.0).max(200.0));
+            .inner_margin(Margin::symmetric(14.0, 12.0));
 
-                ui.horizontal(|ui| {
-                    ui.vertical(|ui| {
-                        ui.label(
-                            RichText::new(truncate(&q.name, 34))
-                                .size(14.5)
-                                .strong()
-                                .color(TEXT_PRIMARY),
+        frame.show(ui, |ui| {
+            let full_w = ui.available_width();
+            ui.set_min_width(full_w);
+            if fixed_card_height {
+                ui.set_min_height(126.0);
+            }
+
+            // Row 1: Title (left, single-line truncated) + State Pill (right)
+            ui.horizontal(|ui| {
+                let title_w = (full_w - 115.0).max(120.0);
+                ui.allocate_ui_with_layout(
+                    Vec2::new(title_w, 22.0),
+                    Layout::left_to_right(Align::Center),
+                    |ui| {
+                        ui.add(
+                            Label::new(
+                                RichText::new(&q.name)
+                                    .size(14.5)
+                                    .strong()
+                                    .color(TEXT_PRIMARY),
+                            )
+                            .truncate(),
                         );
-                        if !q.application_name.is_empty() && q.application_name != q.name {
-                            ui.label(
-                                RichText::new(truncate(&q.application_name, 34))
-                                    .size(11.5)
-                                    .color(TEXT_MUTED),
-                            );
-                        }
-                    });
-
-                    ui.with_layout(Layout::right_to_left(Align::TOP), |ui| {
-                        let (st_text, st_bg, st_fg) = if is_running {
-                            ("RUNNING", t.accent, Color32::WHITE)
-                        } else {
-                            match q.state {
-                                QuestState::Claimed => ("CLAIMED", t.bg_panel, TEXT_MUTED),
-                                QuestState::Completed => (
-                                    "COMPLETED",
-                                    Color32::from_rgb(20, 56, 36),
-                                    ACCENT_GREEN,
-                                ),
-                                QuestState::Enrolled => (
-                                    "ENROLLED",
-                                    Color32::from_rgb(20, 46, 66),
-                                    ACCENT_CYAN,
-                                ),
-                                QuestState::Ready => {
-                                    ("READY", Color32::from_rgb(20, 56, 36), ACCENT_GREEN)
-                                }
-                                QuestState::Interactive => (
-                                    "INTERACTIVE",
-                                    Color32::from_rgb(56, 40, 18),
-                                    ACCENT_AMBER,
-                                ),
-                                QuestState::Expired => {
-                                    ("EXPIRED", Color32::from_rgb(58, 22, 26), ACCENT_RED)
-                                }
-                                QuestState::Unsupported => {
-                                    ("UNSUPPORTED", Color32::from_rgb(58, 22, 26), ACCENT_RED)
-                                }
-                            }
-                        };
-                        pill(ui, st_text, st_bg, st_fg);
-                    });
-                });
-
-                ui.add_space(6.0);
-                ui.horizontal_wrapped(|ui| {
-                    pill(ui, q.task_type.as_api_str(), t.bg_panel, ACCENT_CYAN);
-                    pill(
-                        ui,
-                        &truncate(&q.reward_name, 26),
-                        t.bg_panel,
-                        t.accent_secondary,
-                    );
-                    if let Some(exp) = q.expires_at {
-                        pill(
-                            ui,
-                            &format!("Exp {}", exp.format("%m/%d")),
-                            t.bg_panel,
-                            TEXT_MUTED,
-                        );
-                    }
-                });
-
-                ui.add_space(10.0);
-                let bar_color = if q.completed_at.is_some() || q.claimed_at.is_some() {
-                    ACCENT_GREEN
-                } else {
-                    t.accent
-                };
-                ui.add_sized(
-                    [ui.available_width(), 11.0],
-                    egui::ProgressBar::new(fraction)
-                        .fill(bar_color)
-                        .animate(is_running)
-                        .rounding(Rounding::same(5.5)),
+                    },
                 );
 
-                ui.add_space(8.0);
-                let remaining_secs = q.seconds_needed.saturating_sub(effective_done);
-                let prog_label = if q.completed_at.is_some() || q.claimed_at.is_some() {
-                    format!("100% ({}/{}s)", q.seconds_needed, q.seconds_needed)
-                } else if q.seconds_needed > 0 {
-                    format!(
-                        "{pct:.0}% • {effective_done}/{}s • {} left",
-                        q.seconds_needed,
-                        format_duration(remaining_secs)
-                    )
-                } else {
-                    format!("{pct:.0}%")
-                };
-
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(prog_label).size(11.5).color(TEXT_MUTED));
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if is_running {
-                            if ui
-                                .add(
-                                    egui::Button::new(RichText::new("Skip").color(TEXT_PRIMARY))
-                                        .fill(t.bg_panel)
-                                        .stroke(Stroke::new(1.0_f32, t.border))
-                                        .rounding(Rounding::same(6.0)),
-                                )
-                                .clicked()
-                            {
-                                self.engine.send(EngineCmd::SkipQuest(q.id.clone()));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let (st_text, st_bg, st_fg) = if is_running {
+                        ("RUNNING", t.accent, Color32::WHITE)
+                    } else {
+                        match q.state {
+                            QuestState::Claimed => ("CLAIMED", t.bg_panel, TEXT_MUTED),
+                            QuestState::Completed => (
+                                "COMPLETED",
+                                Color32::from_rgb(20, 56, 36),
+                                ACCENT_GREEN,
+                            ),
+                            QuestState::Enrolled => (
+                                "ENROLLED",
+                                Color32::from_rgb(20, 46, 66),
+                                ACCENT_CYAN,
+                            ),
+                            QuestState::Ready => {
+                                ("READY", Color32::from_rgb(20, 56, 36), ACCENT_GREEN)
                             }
-                        } else if q.state == QuestState::Completed {
-                            if ui
-                                .add(
-                                    egui::Button::new(
-                                        RichText::new("Claim Reward")
-                                            .strong()
-                                            .color(Color32::WHITE),
-                                    )
-                                    .fill(ACCENT_GREEN)
-                                    .rounding(Rounding::same(6.0)),
-                                )
-                                .clicked()
-                            {
-                                self.engine.send(EngineCmd::ClaimQuest(q.id.clone()));
+                            QuestState::Interactive => (
+                                "INTERACTIVE",
+                                Color32::from_rgb(56, 40, 18),
+                                ACCENT_AMBER,
+                            ),
+                            QuestState::Expired => {
+                                ("EXPIRED", Color32::from_rgb(58, 22, 26), ACCENT_RED)
                             }
-                        } else if q.task_type.is_auto_completable()
-                            && !q.expired
-                            && q.claimed_at.is_none()
-                            && !st.running_batch
-                            && ui
-                                .add(
-                                    egui::Button::new(
-                                        RichText::new("▶ Run Quest")
-                                            .strong()
-                                            .color(Color32::WHITE),
-                                    )
-                                    .fill(t.accent)
-                                    .rounding(Rounding::same(6.0)),
-                                )
-                                .clicked()
-                        {
-                            self.engine.send(EngineCmd::StartSingle(q.id.clone()));
+                            QuestState::Unsupported => {
+                                ("UNSUPPORTED", Color32::from_rgb(58, 22, 26), ACCENT_RED)
+                            }
                         }
-                    });
+                    };
+                    pill(ui, st_text, st_bg, st_fg);
                 });
             });
+
+            // Subtitle (App / Game name)
+            if !q.application_name.is_empty() && q.application_name != q.name {
+                ui.add(
+                    Label::new(
+                        RichText::new(&q.application_name)
+                            .size(11.5)
+                            .color(TEXT_MUTED),
+                    )
+                    .truncate(),
+                );
+            } else {
+                ui.add_space(2.0);
+            }
+
+            ui.add_space(6.0);
+
+            // Row 2: Strictly single-line horizontal metadata chips (never vertical!)
+            ui.horizontal(|ui| {
+                pill(ui, short_task_label(&q.task_type), t.bg_panel, ACCENT_CYAN);
+                pill(
+                    ui,
+                    &truncate(&q.reward_name, 22),
+                    t.bg_panel,
+                    t.accent_secondary,
+                );
+                if let Some(exp) = q.expires_at {
+                    pill(
+                        ui,
+                        &format!("Exp {}", exp.format("%m/%d")),
+                        t.bg_panel,
+                        TEXT_MUTED,
+                    );
+                }
+            });
+
+            ui.add_space(10.0);
+
+            // Row 3: Sleek Progress Bar
+            let bar_color = if q.completed_at.is_some() || q.claimed_at.is_some() {
+                ACCENT_GREEN
+            } else {
+                t.accent
+            };
+            ui.add_sized(
+                [full_w, 9.0],
+                egui::ProgressBar::new(fraction)
+                    .fill(bar_color)
+                    .animate(is_running)
+                    .rounding(Rounding::same(4.5)),
+            );
+
+            ui.add_space(8.0);
+
+            // Row 4: Progress stats (left) + Action button (right)
+            let remaining_secs = q.seconds_needed.saturating_sub(effective_done);
+            let prog_label = if q.completed_at.is_some() || q.claimed_at.is_some() {
+                if q.task_type.is_interactive() {
+                    format!("100% • {}/{} steps", q.seconds_needed, q.seconds_needed)
+                } else {
+                    format!("100% • {}/{}s", q.seconds_needed, q.seconds_needed)
+                }
+            } else if q.task_type.is_interactive() {
+                format!("{pct:.0}% • {effective_done}/{} steps", q.seconds_needed)
+            } else if q.seconds_needed > 0 {
+                format!(
+                    "{pct:.0}% • {effective_done}/{}s • {} left",
+                    q.seconds_needed,
+                    format_duration(remaining_secs)
+                )
+            } else {
+                format!("{pct:.0}%")
+            };
+
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(prog_label).size(11.5).color(TEXT_MUTED));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if is_running {
+                        if ui
+                            .add(
+                                egui::Button::new(RichText::new("Skip").color(TEXT_PRIMARY))
+                                    .fill(t.bg_panel)
+                                    .stroke(Stroke::new(1.0_f32, t.border))
+                                    .rounding(Rounding::same(6.0)),
+                            )
+                            .clicked()
+                        {
+                            self.engine.send(EngineCmd::SkipQuest(q.id.clone()));
+                        }
+                    } else if q.state == QuestState::Completed {
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    RichText::new("Claim Reward")
+                                        .strong()
+                                        .color(Color32::WHITE),
+                                )
+                                .fill(ACCENT_GREEN)
+                                .rounding(Rounding::same(6.0)),
+                            )
+                            .clicked()
+                        {
+                            self.engine.send(EngineCmd::ClaimQuest(q.id.clone()));
+                        }
+                    } else if q.task_type.is_auto_completable()
+                        && !q.expired
+                        && q.claimed_at.is_none()
+                        && !st.running_batch
+                        && ui
+                            .add(
+                                egui::Button::new(
+                                    RichText::new("▶ Run Quest")
+                                        .strong()
+                                        .color(Color32::WHITE),
+                                )
+                                .fill(t.accent)
+                                .rounding(Rounding::same(6.0)),
+                            )
+                            .clicked()
+                    {
+                        self.engine.send(EngineCmd::StartSingle(q.id.clone()));
+                    }
+                });
+            });
+        });
     }
 
     fn render_login_onboarding(&mut self, ui: &mut egui::Ui, st: &SharedAppState, t: ThemePalette) {
@@ -1089,7 +1208,7 @@ impl QuestStudioApp {
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                // Card 1: Theme Switcher (Midnight Violet / Obsidian / Emerald Carbon / Arctic Frost)
+                // Theme Switcher
                 egui::Frame::none()
                     .fill(t.bg_card)
                     .rounding(Rounding::same(11.0))
@@ -1098,13 +1217,19 @@ impl QuestStudioApp {
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         ui.label(
-                            RichText::new("Appearance Theme")
+                            RichText::new("Studio Theme")
                                 .size(15.5)
                                 .strong()
                                 .color(TEXT_PRIMARY),
                         );
-                        ui.add_space(8.0);
-                        ui.horizontal_wrapped(|ui| {
+                        ui.add_space(4.0);
+                        ui.label(
+                            RichText::new("Switch color theme instantly across the entire application.")
+                                .size(12.0)
+                                .color(TEXT_MUTED),
+                        );
+                        ui.add_space(10.0);
+                        ui.columns(4, |cols| {
                             for (idx, pal) in THEMES.iter().enumerate() {
                                 let selected = self.theme_idx == idx;
                                 let btn = egui::Button::new(
@@ -1114,11 +1239,15 @@ impl QuestStudioApp {
                                         TEXT_PRIMARY
                                     }),
                                 )
-                                .fill(if selected { pal.accent } else { t.bg_panel })
-                                .stroke(Stroke::new(1.0_f32, pal.border))
+                                .fill(if selected { pal.accent } else { pal.bg_panel })
+                                .stroke(Stroke::new(
+                                    if selected { 1.5_f32 } else { 1.0_f32 },
+                                    if selected { pal.accent } else { pal.border },
+                                ))
+                                .min_size(Vec2::new(cols[idx].available_width(), 34.0))
                                 .rounding(Rounding::same(7.0));
 
-                                if ui.add(btn).clicked() {
+                                if cols[idx].add(btn).clicked() {
                                     self.theme_idx = idx;
                                     apply_theme(ctx, *pal);
                                     let mut prefs = load_preferences();
@@ -1131,7 +1260,7 @@ impl QuestStudioApp {
 
                 ui.add_space(12.0);
 
-                // Card 2: Session & Manual Token Backup
+                // Session & Manual Token Backup
                 egui::Frame::none()
                     .fill(t.bg_card)
                     .rounding(Rounding::same(11.0))
@@ -1241,7 +1370,7 @@ impl QuestStudioApp {
 
                 ui.add_space(12.0);
 
-                // Card 3: Automation Settings
+                // Automation Settings
                 egui::Frame::none()
                     .fill(t.bg_card)
                     .rounding(Rounding::same(11.0))
@@ -1289,6 +1418,7 @@ impl QuestStudioApp {
             .stroke(Stroke::new(1.0_f32, t.border))
             .inner_margin(Margin::same(12.0))
             .show(ui, |ui| {
+                ui.set_width(ui.available_width());
                 egui::ScrollArea::vertical()
                     .stick_to_bottom(true)
                     .auto_shrink([false, false])
@@ -1383,6 +1513,22 @@ impl QuestStudioApp {
     }
 }
 
+fn short_task_label(task: &TaskType) -> &str {
+    match task {
+        TaskType::WatchVideo => "Video",
+        TaskType::WatchVideoOnMobile => "Mobile Video",
+        TaskType::PlayOnDesktop => "Desktop Game",
+        TaskType::StreamOnDesktop => "Stream",
+        TaskType::PlayActivity => "Activity",
+        TaskType::AchievementInActivity => "Interactive",
+        TaskType::AchievementInGame => "In-Game",
+        TaskType::AchievementInPlatform => "Platform",
+        TaskType::PlayOnXbox => "Xbox",
+        TaskType::PlayOnPlaystation => "PlayStation",
+        TaskType::Unknown(s) => s.as_str(),
+    }
+}
+
 fn sidebar_nav_item(
     ui: &mut egui::Ui,
     active: &mut ActiveTab,
@@ -1438,9 +1584,9 @@ fn sidebar_nav_item(
 
 fn kpi_card(
     ui: &mut egui::Ui,
-    width: f32,
     label: &str,
     value: &str,
+    sub: &str,
     value_color: Color32,
     t: ThemePalette,
 ) {
@@ -1450,10 +1596,11 @@ fn kpi_card(
         .stroke(Stroke::new(1.0_f32, t.border))
         .inner_margin(Margin::symmetric(12.0, 10.0))
         .show(ui, |ui| {
-            ui.set_width((width - 24.0).max(96.0));
-            ui.label(RichText::new(label).size(10.5).strong().color(TEXT_MUTED));
-            ui.add_space(3.0);
+            ui.set_width(ui.available_width());
+            ui.label(RichText::new(label).size(10.0).strong().color(TEXT_MUTED));
+            ui.add_space(2.0);
             ui.label(RichText::new(value).size(19.0).strong().color(value_color));
+            ui.label(RichText::new(sub).size(11.0).color(TEXT_MUTED));
         });
 }
 
