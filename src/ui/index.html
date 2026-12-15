@@ -1051,10 +1051,18 @@ function submitManualToken() {
   setTab("dashboard");
 }
 
+let lastDashboardSig = "";
+let lastProfileSig = "";
+let lastFooterSig = "";
+
 window.__onState = function(nextState) {
-  appState = nextState;
-  applyThemeVars(appState.theme_idx || 0);
-  render();
+  try {
+    appState = nextState;
+    applyThemeVars(appState.theme_idx || 0);
+    render();
+  } catch (err) {
+    console.error("Quest Studio render error:", err);
+  }
 };
 
 function render() {
@@ -1109,27 +1117,35 @@ function render() {
     </div>
   ` : `<div style="font-size:12px;color:var(--muted);">${esc(st.status_detail)}</div>`;
 
-  document.getElementById("profile-card").innerHTML = `
-    <div class="status-pills">${connPill}${gwPill}</div>
-    ${profileBody}
-  `;
-
-  // Sidebar Footer
-  const footer = document.getElementById("sidebar-footer");
-  if (st.connection === "connected") {
-    const running = st.running_batch || st.active_count > 0;
-    footer.innerHTML = `
-      ${running
-        ? `<button class="btn btn-red btn-full" onclick="ipc({cmd:'stop_all'})">⏹ Stop All Quests</button>`
-        : `<button class="btn btn-primary btn-full" onclick="setTab('dashboard');ipc({cmd:'start_all'})">▶ Start All Quests</button>`
-      }
-      <button class="btn btn-full" ${st.is_refreshing ? "disabled" : ""} onclick="ipc({cmd:'refresh_quests'})">
-        <svg class="${st.is_refreshing ? "spin" : ""}" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>
-        ${st.is_refreshing ? "Refreshing..." : "Refresh Quests"}
-      </button>
+  const profSig = st.connection + "|" + st.gateway_connected + "|" + (st.user ? st.user.id + st.user.display_name + st.user.username + st.user.avatar_url : st.status_detail);
+  if (profSig !== lastProfileSig) {
+    lastProfileSig = profSig;
+    document.getElementById("profile-card").innerHTML = `
+      <div class="status-pills">${connPill}${gwPill}</div>
+      ${profileBody}
     `;
-  } else {
-    footer.innerHTML = `<button class="btn btn-primary btn-full" onclick="ipc({cmd:'rediscover'})">Re-Scan Session</button>`;
+  }
+
+  // Sidebar Footer (only rebuild when connection/running/refreshing changes so clicks never drop)
+  const footer = document.getElementById("sidebar-footer");
+  const running = st.running_batch || st.active_count > 0;
+  const footSig = st.connection + "|" + running + "|" + !!st.is_refreshing;
+  if (footSig !== lastFooterSig) {
+    lastFooterSig = footSig;
+    if (st.connection === "connected") {
+      footer.innerHTML = `
+        ${running
+          ? `<button class="btn btn-red btn-full" onclick="ipc({cmd:'stop_all'})">⏹ Stop All Quests</button>`
+          : `<button class="btn btn-primary btn-full" onclick="setTab('dashboard');ipc({cmd:'start_all'})">▶ Start All Quests</button>`
+        }
+        <button class="btn btn-full" ${st.is_refreshing ? "disabled" : ""} onclick="ipc({cmd:'refresh_quests'})">
+          <svg class="${st.is_refreshing ? "spin" : ""}" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>
+          ${st.is_refreshing ? "Refreshing..." : "Refresh Quests"}
+        </button>
+      `;
+    } else {
+      footer.innerHTML = `<button class="btn btn-primary btn-full" onclick="ipc({cmd:'rediscover'})">Re-Scan Session</button>`;
+    }
   }
 
   // Bottom Status Strip
@@ -1142,24 +1158,47 @@ function render() {
   const main = document.getElementById("main-content");
   if (uiTab === "dashboard") {
     if (st.connection === "needs_login") {
+      lastDashboardSig = "needs_login|" + (st.discovery_notes || []).join("|");
       main.innerHTML = renderOnboarding(st);
     } else {
-      main.innerHTML = renderDashboard(st);
-    }
-  } else if (uiTab === "settings") {
-    // Preserve token input focus/value if editing
-    const focused = document.activeElement && document.activeElement.id === "manual-token-input";
-    const prevVal = document.getElementById("manual-token-input")?.value;
-    if (prevVal !== undefined) manualTokenDraft = prevVal;
-    main.innerHTML = renderSettings(st);
-    if (focused) {
-      const inp = document.getElementById("manual-token-input");
-      if (inp) { inp.focus(); inp.setSelectionRange(inp.value.length, inp.value.length); }
+      const dashSig = [
+        uiFilter,
+        uiLayout,
+        searchQuery,
+        st.connection,
+        st.running_batch,
+        st.update_status?.kind,
+        JSON.stringify(st.options),
+        st.quests.map(q => `${q.id}:${q.state}:${q.is_running}:${q.manual_claim_required}`).join(",")
+      ].join("|");
+
+      if (dashSig === lastDashboardSig && patchDashboardProgress(st)) {
+        // Updated progress bars/countdowns in-place without rebuilding DOM!
+      } else {
+        lastDashboardSig = dashSig;
+        const prevScroll = main.scrollTop;
+        main.innerHTML = renderDashboard(st);
+        main.scrollTop = prevScroll;
+      }
     }
   } else {
-    main.innerHTML = renderLogs(st);
-    const box = document.getElementById("logs-panel");
-    if (box) box.scrollTop = box.scrollHeight;
+    lastDashboardSig = "";
+    if (uiTab === "settings") {
+      const focused = document.activeElement && document.activeElement.id === "manual-token-input";
+      const prevVal = document.getElementById("manual-token-input")?.value;
+      if (prevVal !== undefined) manualTokenDraft = prevVal;
+      const prevScroll = main.scrollTop;
+      main.innerHTML = renderSettings(st);
+      main.scrollTop = prevScroll;
+      if (focused) {
+        const inp = document.getElementById("manual-token-input");
+        if (inp) { inp.focus(); inp.setSelectionRange(inp.value.length, inp.value.length); }
+      }
+    } else {
+      main.innerHTML = renderLogs(st);
+      const box = document.getElementById("logs-panel");
+      if (box) box.scrollTop = box.scrollHeight;
+    }
   }
 
   // Re-restore search focus if typing
@@ -1215,9 +1254,9 @@ function renderDashboard(st) {
         </div>
         <div class="hero-progress-row">
           <div class="progress-track">
-            <div class="progress-fill active" style="width:${runningQuest.progress_percent.toFixed(1)}%"></div>
+            <div class="progress-fill active" id="hero-bar" style="width:${runningQuest.progress_percent.toFixed(1)}%"></div>
           </div>
-          <div style="font-weight:700;font-size:12.5px;font-variant-numeric:tabular-nums;white-space:nowrap;">
+          <div id="hero-stat" style="font-weight:700;font-size:12.5px;font-variant-numeric:tabular-nums;white-space:nowrap;">
             ${runningQuest.progress_percent.toFixed(1)}% • ${fmtDur(rem)} left
           </div>
         </div>
@@ -1349,10 +1388,10 @@ function renderDashboard(st) {
             ${q.expires_at ? `<span class="pill">Exp ${esc(q.expires_at)}</span>` : ""}
           </div>
           <div class="progress-track sm">
-            <div class="progress-fill ${doneBar ? 'done' : ''} ${q.is_running ? 'active' : ''}" style="width:${q.progress_percent.toFixed(1)}%"></div>
+            <div class="progress-fill ${doneBar ? 'done' : ''} ${q.is_running ? 'active' : ''}" id="qbar-${esc(q.id)}" style="width:${q.progress_percent.toFixed(1)}%"></div>
           </div>
           <div class="quest-footer">
-            <div class="quest-stats">${esc(statsText)}</div>
+            <div class="quest-stats" id="qstat-${esc(q.id)}">${esc(statsText)}</div>
             ${actionBtn}
           </div>
         </div>
@@ -1361,6 +1400,32 @@ function renderDashboard(st) {
   }
 
   return `${renderUpdateBanner(st)}${heroHtml}${kpisHtml}${toolbarHtml}${bodyHtml}`;
+}
+
+function patchDashboardProgress(st) {
+  const runningQuest = st.quests.find(q => q.is_running);
+  if (runningQuest) {
+    const hb = document.getElementById("hero-bar");
+    const hs = document.getElementById("hero-stat");
+    if (!hb || !hs) return false;
+    const rem = Math.max(0, runningQuest.seconds_needed - runningQuest.seconds_done);
+    hb.style.width = `${runningQuest.progress_percent.toFixed(1)}%`;
+    hs.textContent = `${runningQuest.progress_percent.toFixed(1)}% • ${fmtDur(rem)} left`;
+  }
+  for (const q of st.quests) {
+    const qb = document.getElementById("qbar-" + q.id);
+    const qs = document.getElementById("qstat-" + q.id);
+    if (qb) qb.style.width = `${q.progress_percent.toFixed(1)}%`;
+    if (qs) {
+      const rem = Math.max(0, q.seconds_needed - q.seconds_done);
+      qs.textContent = (q.state === "completed" || q.state === "claimed")
+        ? (q.interactive ? `100% • ${q.seconds_needed}/${q.seconds_needed} steps` : `100% • ${q.seconds_needed}/${q.seconds_needed}s`)
+        : q.interactive
+          ? `${Math.round(q.progress_percent)}% • ${q.seconds_done}/${q.seconds_needed} steps`
+          : `${Math.round(q.progress_percent)}% • ${q.seconds_done}/${q.seconds_needed}s • ${fmtDur(rem)} left`;
+    }
+  }
+  return true;
 }
 
 function renderOnboarding(st) {
