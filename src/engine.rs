@@ -1119,7 +1119,9 @@ async fn bootstrap_session(
     }
     notify();
 
-    let (candidates, notes) = discover_discord_tokens();
+    let (candidates, notes) = tokio::task::spawn_blocking(discover_discord_tokens)
+        .await
+        .unwrap_or_else(|e| (Vec::new(), vec![format!("Discovery task failed: {e}")]));
     for note in &notes {
         push_log(shared, notify, "DISCOVERY", note, LogLevel::Info);
     }

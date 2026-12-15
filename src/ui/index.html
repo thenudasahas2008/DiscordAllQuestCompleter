@@ -57,80 +57,6 @@
     display: flex;
     flex-direction: column;
     height: 100vh;
-    border: 1px solid var(--border);
-  }
-
-  /* Custom Titlebar */
-  .titlebar {
-    height: 38px;
-    flex-shrink: 0;
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    padding: 0 8px 0 14px;
-    background: rgba(10, 8, 20, 0.75);
-    backdrop-filter: blur(12px);
-    border-bottom: 1px solid var(--border);
-  }
-
-  .titlebar-left {
-    display: flex;
-    align-items: center;
-    gap: 9px;
-    pointer-events: none;
-  }
-
-  .titlebar-dot {
-    width: 10px;
-    height: 10px;
-    border-radius: 50%;
-    background: linear-gradient(135deg, var(--accent), var(--accent2));
-    box-shadow: 0 0 10px var(--accent);
-  }
-
-  .titlebar-title {
-    font-size: 12px;
-    font-weight: 600;
-    letter-spacing: 0.2px;
-    color: var(--text);
-  }
-
-  .titlebar-ver {
-    font-size: 10.5px;
-    padding: 1px 7px;
-    border-radius: 999px;
-    background: var(--bg-elevated);
-    border: 1px solid var(--border);
-    color: var(--muted);
-    font-weight: 600;
-  }
-
-  .win-controls {
-    display: flex;
-    gap: 4px;
-  }
-
-  .win-btn {
-    width: 32px;
-    height: 26px;
-    border: none;
-    background: transparent;
-    color: var(--muted);
-    border-radius: 6px;
-    cursor: pointer;
-    display: grid;
-    place-items: center;
-    transition: background 0.15s, color 0.15s;
-  }
-
-  .win-btn:hover {
-    background: var(--bg-elevated);
-    color: var(--text);
-  }
-
-  .win-btn.close:hover {
-    background: rgba(239, 68, 68, 0.85);
-    color: #fff;
   }
 
   /* Main Body Layout */
@@ -969,26 +895,6 @@
 </head>
 <body>
 <div class="app-shell">
-  <!-- Custom Frameless Titlebar -->
-  <div class="titlebar" id="titlebar">
-    <div class="titlebar-left">
-      <div class="titlebar-dot"></div>
-      <span class="titlebar-title">Discord Quest Studio</span>
-      <span class="titlebar-ver" id="titlebar-ver">v4.0.0</span>
-    </div>
-    <div class="win-controls">
-      <button class="win-btn" onclick="ipc({cmd:'minimize'})" title="Minimize">
-        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 12h14"/></svg>
-      </button>
-      <button class="win-btn" onclick="ipc({cmd:'toggle_maximize'})" title="Maximize">
-        <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="4" width="16" height="16" rx="2"/></svg>
-      </button>
-      <button class="win-btn close" onclick="ipc({cmd:'close'})" title="Close">
-        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 6L6 18M6 6l12 12"/></svg>
-      </button>
-    </div>
-  </div>
-
   <div class="workspace">
     <!-- Left Sidebar -->
     <aside class="sidebar">
@@ -1079,18 +985,10 @@ let manualTokenDraft = "";
 let appliedTheme = -1;
 
 function ipc(payload) {
-  window.ipc.postMessage(JSON.stringify(payload));
+  if (window.ipc && typeof window.ipc.postMessage === "function") {
+    window.ipc.postMessage(JSON.stringify(payload));
+  }
 }
-
-// Drag & double-click custom titlebar
-document.getElementById("titlebar").addEventListener("mousedown", (e) => {
-  if (e.target.closest(".win-controls")) return;
-  if (e.button === 0) ipc({ cmd: "drag_window" });
-});
-document.getElementById("titlebar").addEventListener("dblclick", (e) => {
-  if (e.target.closest(".win-controls")) return;
-  ipc({ cmd: "toggle_maximize" });
-});
 
 function applyThemeVars(idx) {
   if (appliedTheme === idx) return;
@@ -1163,8 +1061,6 @@ function render() {
   if (!appState) return;
   const st = appState;
 
-  // Version labels
-  document.getElementById("titlebar-ver").textContent = "v" + st.app_version;
   document.getElementById("brand-sub").textContent = `v${st.app_version} • Rust Native`;
 
   // Refresh button state
@@ -1604,6 +1500,16 @@ function renderLogs(st) {
     <div class="logs-panel" id="logs-panel">${rows}</div>
   `;
 }
+
+// Notify Rust backend as soon as WebView2 script is ready, with safety retry until initial state arrives
+ipc({ cmd: "ui_ready" });
+const __bootPoll = setInterval(() => {
+  if (appState) {
+    clearInterval(__bootPoll);
+    return;
+  }
+  ipc({ cmd: "ui_ready" });
+}, 250);
 </script>
 </body>
 </html>

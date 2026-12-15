@@ -7,17 +7,21 @@ mod updater;
 
 use engine::{EngineCmd, EngineHandle, EngineOptions, StateNotifier};
 use serde::Deserialize;
+use std::ffi::c_void;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tao::{
     dpi::LogicalSize,
     event::{Event, WindowEvent},
     event_loop::{ControlFlow, EventLoopBuilder},
-    window::{Icon, WindowBuilder},
+    platform::windows::WindowExtWindows,
+    window::{Icon, Window, WindowBuilder},
 };
 use tokio::sync::oneshot;
 use tracing_subscriber::EnvFilter;
 use updater::open_url_in_browser_or_discord;
+use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
 use wry::{PageLoadEvent, WebContext, WebViewBuilder};
 
 const UI_HTML: &str = include_str!("ui/index.html");
@@ -60,19 +64,25 @@ fn main() -> anyhow::Result<()> {
     let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
     let proxy = event_loop.create_proxy();
 
+    let dirty_pending = Arc::new(AtomicBool::new(false));
+    let dirty_flag_for_notifier = Arc::clone(&dirty_pending);
     let notifier_proxy = proxy.clone();
     let notifier: StateNotifier = Arc::new(move || {
-        let _ = notifier_proxy.send_event(UserEvent::StateDirty);
+        if !dirty_flag_for_notifier.swap(true, Ordering::AcqRel) {
+            let _ = notifier_proxy.send_event(UserEvent::StateDirty);
+        }
     });
     let engine = EngineHandle::spawn(&runtime, notifier);
 
     let window = WindowBuilder::new()
         .with_title("Discord Quest Studio")
-        .with_decorations(false)
+        .with_decorations(true)
         .with_inner_size(LogicalSize::new(1080.0, 740.0))
         .with_min_inner_size(LogicalSize::new(820.0, 560.0))
         .with_window_icon(create_brand_icon())
         .build(&event_loop)?;
+
+    enable_dark_titlebar(&window);
 
     let webview_dir = session::app_data_dir()
         .map(|d| d.join("webview2"))
@@ -81,6 +91,7 @@ fn main() -> anyhow::Result<()> {
 
     let ipc_proxy = proxy.clone();
     let load_proxy = proxy.clone();
+    let dirty_for_load = Arc::clone(&dirty_pending);
 
     let webview = WebViewBuilder::new_with_web_context(&mut web_context)
         .with_html(UI_HTML)
@@ -91,12 +102,14 @@ fn main() -> anyhow::Result<()> {
         })
         .with_on_page_load_handler(move |evt, _| {
             if matches!(evt, PageLoadEvent::Finished) {
+                dirty_for_load.store(true, Ordering::Release);
                 let _ = load_proxy.send_event(UserEvent::StateDirty);
             }
         })
         .build(&window)?;
 
     let engine_ref = engine.clone();
+    let mut ui_ready = false;
 
     event_loop.run(move |event, _, control_flow| {
         *control_flow = ControlFlow::Wait;
@@ -109,22 +122,18 @@ fn main() -> anyhow::Result<()> {
                 shutdown_and_exit(&engine_ref, &runtime, control_flow);
             }
             Event::UserEvent(UserEvent::StateDirty) => {
-                if let Ok(st) = engine_ref.state.lock() {
-                    let json = st.to_ui_json();
-                    let script = format!("window.__onState && window.__onState({json});");
-                    let _ = webview.evaluate_script(&script);
+                dirty_pending.store(false, Ordering::Release);
+                if ui_ready {
+                    push_state_to_webview(&engine_ref, &webview);
                 }
             }
             Event::UserEvent(UserEvent::Ipc(raw)) => {
                 if let Ok(msg) = serde_json::from_str::<IpcMessage>(&raw) {
                     match msg.cmd.as_str() {
-                        "drag_window" => {
-                            let _ = window.drag_window();
-                        }
-                        "minimize" => window.set_minimized(true),
-                        "toggle_maximize" => window.set_maximized(!window.is_maximized()),
-                        "close" => {
-                            shutdown_and_exit(&engine_ref, &runtime, control_flow);
+                        "ui_ready" => {
+                            ui_ready = true;
+                            dirty_pending.store(false, Ordering::Release);
+                            push_state_to_webview(&engine_ref, &webview);
                         }
                         "refresh_quests" => engine_ref.send(EngineCmd::RefreshQuests),
                         "rediscover" => engine_ref.send(EngineCmd::RediscoverSession),
@@ -183,6 +192,39 @@ fn main() -> anyhow::Result<()> {
     });
 }
 
+fn push_state_to_webview(engine: &EngineHandle, webview: &wry::WebView) {
+    if let Ok(st) = engine.state.lock() {
+        let json = st
+            .to_ui_json()
+            .replace('\u{2028}', "\\u2028")
+            .replace('\u{2029}', "\\u2029");
+        let script = format!("window.__onState && window.__onState({json});");
+        let _ = webview.evaluate_script(&script);
+    }
+}
+
+fn enable_dark_titlebar(window: &Window) {
+    let hwnd = window.hwnd() as *mut c_void;
+    let use_dark: i32 = 1;
+    // DWMWA_USE_IMMERSIVE_DARK_MODE = 20 (Windows 11 / Win10 20H1+)
+    unsafe {
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            20,
+            (&use_dark as *const i32).cast(),
+            std::mem::size_of::<i32>() as u32,
+        );
+        // DWMWA_CAPTION_COLOR = 35 (COLORREF 0x00BBGGRR for #0e0a1c)
+        let caption_color: u32 = 0x001c_0a0e;
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            35,
+            (&caption_color as *const u32).cast(),
+            std::mem::size_of::<u32>() as u32,
+        );
+    }
+}
+
 fn shutdown_and_exit(
     engine: &EngineHandle,
     runtime: &tokio::runtime::Runtime,
@@ -204,7 +246,6 @@ fn create_brand_icon() -> Option<Icon> {
         for x in 0..SIZE {
             let fx = x as f32 / (SIZE - 1) as f32;
             let fy = y as f32 / (SIZE - 1) as f32;
-            // Rounded square mask
             let cx = (x as f32 - 15.5).abs();
             let cy = (y as f32 - 15.5).abs();
             let inside = if cx > 11.5 && cy > 11.5 {
@@ -220,7 +261,6 @@ fn create_brand_icon() -> Option<Icon> {
                 continue;
             }
 
-            // 4-point star emblem in center
             let sx = (x as f32 - 15.5).abs() / 10.5;
             let sy = (y as f32 - 15.5).abs() / 10.5;
             let is_star = sx.powf(0.58) + sy.powf(0.58) <= 0.92;
