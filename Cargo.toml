@@ -1,6 +1,6 @@
 [package]
 name = "discord-quest-completer"
-version = "0.2.0"
+version = "4.0.0"
 edition = "2021"
 description = "Standalone dark-themed Windows Desktop App in Rust for automatic Discord Quest discovery, progression, and reward claiming."
 license = "MIT"

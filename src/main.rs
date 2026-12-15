@@ -4,6 +4,7 @@ mod app;
 mod discord;
 mod engine;
 mod session;
+mod updater;
 
 use app::QuestStudioApp;
 use eframe::egui;

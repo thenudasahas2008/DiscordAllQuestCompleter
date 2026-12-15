@@ -10,6 +10,9 @@ use crate::session::{
     clear_saved_session, discover_discord_tokens, load_preferences, load_saved_session,
     patch_discord_devtools_settings, save_preferences, save_session, session_file_path,
 };
+use crate::updater::{
+    check_latest_release, download_and_stage_update, is_newer_version, APP_VERSION,
+};
 use chrono::{DateTime, Local, Utc};
 use eframe::egui;
 use futures_util::future::join_all;
@@ -54,11 +57,27 @@ pub struct LogEntry {
     pub level: LogLevel,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UpdateStatus {
+    Idle,
+    Checking,
+    UpToDate(String),
+    Available {
+        tag: String,
+        html_url: String,
+        exe_url: Option<String>,
+    },
+    Downloading(String),
+    ReadyToRestart,
+    Error(String),
+}
+
 #[derive(Debug, Clone)]
 pub struct EngineOptions {
     pub auto_enroll: bool,
     pub concurrent_mode: bool,
     pub auto_claim: bool,
+    pub auto_start: bool,
 }
 
 impl Default for EngineOptions {
@@ -67,6 +86,7 @@ impl Default for EngineOptions {
             auto_enroll: true,
             concurrent_mode: false,
             auto_claim: true,
+            auto_start: false,
         }
     }
 }
@@ -83,9 +103,11 @@ pub struct SharedAppState {
     pub build_number: u64,
     pub quests: Vec<NormalizedQuest>,
     pub active_quest_ids: HashSet<String>,
+    pub manual_claim_ids: HashSet<String>,
     pub live_seconds_done: HashMap<String, u64>,
     pub running_batch: bool,
     pub options: EngineOptions,
+    pub update_status: UpdateStatus,
     pub logs: VecDeque<LogEntry>,
     pub discovery_notes: Vec<String>,
     pub devtools_notes: Vec<String>,
@@ -108,13 +130,16 @@ impl Default for SharedAppState {
             build_number: DEFAULT_BUILD_NUMBER,
             quests: Vec::new(),
             active_quest_ids: HashSet::new(),
+            manual_claim_ids: HashSet::new(),
             live_seconds_done: HashMap::new(),
             running_batch: false,
             options: EngineOptions {
                 auto_enroll: prefs.auto_enroll,
                 concurrent_mode: prefs.concurrent_mode,
                 auto_claim: prefs.auto_claim,
+                auto_start: prefs.auto_start,
             },
+            update_status: UpdateStatus::Idle,
             logs: VecDeque::with_capacity(MAX_LOG_ENTRIES),
             discovery_notes: Vec::new(),
             devtools_notes: Vec::new(),
@@ -131,10 +156,13 @@ pub enum EngineCmd {
     SkipQuest(String),
     StopAll,
     ClaimQuest(String),
+    ClaimAllReady,
     RediscoverSession,
     ManualToken(String),
     UpdateOptions(EngineOptions),
     SyncBuildNumber(u64),
+    CheckUpdates(bool),
+    InstallUpdate,
     Shutdown,
 }
 
@@ -157,6 +185,7 @@ impl EngineHandle {
 
         let handle = Self { tx, state };
         handle.send(EngineCmd::Bootstrap);
+        handle.send(EngineCmd::CheckUpdates(true));
         handle
     }
 
@@ -182,6 +211,7 @@ async fn engine_loop(
     let mut batch_cancel_tx: Option<watch::Sender<bool>> = None;
     let mut quest_cancels: Arc<Mutex<HashMap<String, watch::Sender<bool>>>> =
         Arc::new(Mutex::new(HashMap::new()));
+    let mut attempted_auto_claims: HashSet<String> = HashSet::new();
 
     while let Some(cmd) = rx.recv().await {
         match cmd {
@@ -195,11 +225,127 @@ async fn engine_loop(
                 }
                 break;
             }
+            EngineCmd::CheckUpdates(silent) => {
+                let sh = Arc::clone(&shared);
+                let c = ctx.clone();
+                tokio::spawn(async move {
+                    if !silent {
+                        if let Ok(mut st) = sh.lock() {
+                            st.update_status = UpdateStatus::Checking;
+                        }
+                        c.request_repaint();
+                    }
+                    match check_latest_release().await {
+                        Ok(info) => {
+                            if is_newer_version(&info.tag, APP_VERSION) {
+                                push_log(
+                                    &sh,
+                                    &c,
+                                    "UPDATE",
+                                    &format!("New release available on GitHub: {} (current v{APP_VERSION})", info.tag),
+                                    LogLevel::Success,
+                                );
+                                if let Ok(mut st) = sh.lock() {
+                                    st.update_status = UpdateStatus::Available {
+                                        tag: info.tag,
+                                        html_url: info.html_url,
+                                        exe_url: info.exe_url,
+                                    };
+                                }
+                            } else {
+                                if !silent {
+                                    push_log(
+                                        &sh,
+                                        &c,
+                                        "UPDATE",
+                                        &format!("You are up to date (v{APP_VERSION})."),
+                                        LogLevel::Info,
+                                    );
+                                }
+                                if let Ok(mut st) = sh.lock() {
+                                    st.update_status = UpdateStatus::UpToDate(APP_VERSION.to_string());
+                                }
+                            }
+                        }
+                        Err(e) => {
+                            if !silent {
+                                push_log(
+                                    &sh,
+                                    &c,
+                                    "UPDATE",
+                                    &format!("Update check failed: {e}"),
+                                    LogLevel::Warn,
+                                );
+                            }
+                            if let Ok(mut st) = sh.lock() {
+                                st.update_status = UpdateStatus::Error(e.to_string());
+                            }
+                        }
+                    }
+                    c.request_repaint();
+                });
+            }
+            EngineCmd::InstallUpdate => {
+                let target_opt = shared.lock().ok().and_then(|st| match &st.update_status {
+                    UpdateStatus::Available { tag, exe_url, .. } => {
+                        exe_url.clone().map(|u| (tag.clone(), u))
+                    }
+                    _ => None,
+                });
+                if let Some((tag, exe_url)) = target_opt {
+                    let sh = Arc::clone(&shared);
+                    let c = ctx.clone();
+                    tokio::spawn(async move {
+                        if let Ok(mut st) = sh.lock() {
+                            st.update_status = UpdateStatus::Downloading(tag.clone());
+                        }
+                        c.request_repaint();
+                        push_log(
+                            &sh,
+                            &c,
+                            "UPDATE",
+                            &format!("Downloading {tag} from GitHub..."),
+                            LogLevel::Info,
+                        );
+                        match download_and_stage_update(&exe_url).await {
+                            Ok(()) => {
+                                if let Ok(mut st) = sh.lock() {
+                                    st.update_status = UpdateStatus::ReadyToRestart;
+                                }
+                                push_log(
+                                    &sh,
+                                    &c,
+                                    "UPDATE",
+                                    "Update staged; restarting Quest Studio...",
+                                    LogLevel::Success,
+                                );
+                                c.request_repaint();
+                                tokio::time::sleep(Duration::from_millis(600)).await;
+                                std::process::exit(0);
+                            }
+                            Err(e) => {
+                                if let Ok(mut st) = sh.lock() {
+                                    st.update_status = UpdateStatus::Error(e.to_string());
+                                }
+                                push_log(
+                                    &sh,
+                                    &c,
+                                    "ERROR",
+                                    &format!("Update download failed: {e}"),
+                                    LogLevel::Error,
+                                );
+                                c.request_repaint();
+                            }
+                        }
+                    });
+                }
+            }
             EngineCmd::UpdateOptions(opts) => {
                 let mut prefs = load_preferences();
                 prefs.auto_enroll = opts.auto_enroll;
                 prefs.concurrent_mode = opts.concurrent_mode;
                 prefs.auto_claim = opts.auto_claim;
+                prefs.auto_start = opts.auto_start;
                 save_preferences(&prefs);
                 if let Ok(mut st) = shared.lock() {
                     st.options = opts;
@@ -232,6 +378,19 @@ async fn engine_loop(
                 if let Some(ref act) = active {
                     if refresh_quests_inner(&act.client, &shared, &ctx).await {
                         let _ = self_tx.send(EngineCmd::RediscoverSession);
+                    } else {
+                        auto_claim_completed_if_enabled(
+                            &act.client,
+                            &shared,
+                            &ctx,
+                            &mut attempted_auto_claims,
+                        )
+                        .await;
+                        let should_autostart =
+                            shared.lock().map(|s| s.options.auto_start).unwrap_or(false);
+                        if should_autostart {
+                            let _ = self_tx.send(EngineCmd::StartAll);
+                        }
                     }
                 }
             }
@@ -243,6 +402,7 @@ async fn engine_loop(
                         gw.shutdown();
                     }
                 }
+                attempted_auto_claims.clear();
                 let _ = clear_saved_session();
                 push_log(
                     &shared,
@@ -255,6 +415,14 @@ async fn engine_loop(
                 if let Some(ref act) = active {
                     if refresh_quests_inner(&act.client, &shared, &ctx).await {
                         let _ = self_tx.send(EngineCmd::RediscoverSession);
+                    } else {
+                        auto_claim_completed_if_enabled(
+                            &act.client,
+                            &shared,
+                            &ctx,
+                            &mut attempted_auto_claims,
+                        )
+                        .await;
                     }
                 }
             }
@@ -266,6 +434,7 @@ async fn engine_loop(
                         gw.shutdown();
                     }
                 }
+                attempted_auto_claims.clear();
                 let trimmed = token.trim().trim_matches('"').to_string();
                 if trimmed.is_empty() {
                     push_log(&shared, &ctx, "AUTH", "Token cannot be empty.", LogLevel::Warn);
@@ -282,6 +451,13 @@ async fn engine_loop(
                     active = Some(act);
                     if let Some(ref a) = active {
                         let _ = refresh_quests_inner(&a.client, &shared, &ctx).await;
+                        auto_claim_completed_if_enabled(
+                            &a.client,
+                            &shared,
+                            &ctx,
+                            &mut attempted_auto_claims,
+                        )
+                        .await;
                     }
                 }
             }
@@ -289,6 +465,45 @@ async fn engine_loop(
                 if let Some(ref act) = active {
                     if refresh_quests_inner(&act.client, &shared, &ctx).await {
                         let _ = self_tx.send(EngineCmd::RediscoverSession);
+                    } else {
+                        auto_claim_completed_if_enabled(
+                            &act.client,
+                            &shared,
+                            &ctx,
+                            &mut attempted_auto_claims,
+                        )
+                        .await;
+                    }
+                }
+            }
+            EngineCmd::ClaimAllReady => {
+                if let Some(ref act) = active {
+                    let unclaimed: Vec<NormalizedQuest> = shared
+                        .lock()
+                        .map(|st| {
+                            st.quests
+                                .iter()
+                                .filter(|q| {
+                                    q.completed_at.is_some()
+                                        && q.claimed_at.is_none()
+                                        && !q.expired
+                                })
+                                .cloned()
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    if unclaimed.is_empty() {
+                        push_log(&shared, &ctx, "CLAIM", "No unclaimed completed quests.", LogLevel::Info);
+                    } else {
+                        let client = act.client.clone();
+                        let sh = Arc::clone(&shared);
+                        let c = ctx.clone();
+                        tokio::spawn(async move {
+                            for uq in unclaimed {
+                                try_claim_quest(&client, &uq, &sh, &c).await;
+                            }
+                            refresh_quests_inner(&client, &sh, &c).await;
+                        });
                     }
                 }
             }
@@ -1499,12 +1714,57 @@ async fn run_heartbeat_loop(
     }
 }
 
+async fn auto_claim_completed_if_enabled(
+    client: &DiscordClient,
+    shared: &Arc<Mutex<SharedAppState>>,
+    ctx: &egui::Context,
+    attempted: &mut HashSet<String>,
+) {
+    let (auto_claim, to_claim): (bool, Vec<NormalizedQuest>) = match shared.lock() {
+        Ok(st) => {
+            if !st.options.auto_claim {
+                (false, Vec::new())
+            } else {
+                let list = st
+                    .quests
+                    .iter()
+                    .filter(|q| {
+                        q.completed_at.is_some()
+                            && q.claimed_at.is_none()
+                            && !q.expired
+                            && !attempted.contains(&q.id)
+                    })
+                    .cloned()
+                    .collect();
+                (true, list)
+            }
+        }
+        Err(_) => (false, Vec::new()),
+    };
+
+    if !auto_claim || to_claim.is_empty() {
+        return;
+    }
+
+    let mut any_claimed = false;
+    for q in to_claim {
+        attempted.insert(q.id.clone());
+        if try_claim_quest(client, &q, shared, ctx).await {
+            any_claimed = true;
+        }
+    }
+
+    if any_claimed {
+        let _ = refresh_quests_inner(client, shared, ctx).await;
+    }
+}
+
 async fn try_claim_quest(
     client: &DiscordClient,
     quest: &NormalizedQuest,
     shared: &Arc<Mutex<SharedAppState>>,
     ctx: &egui::Context,
-) {
+) -> bool {
     push_log(
         shared,
         ctx,
@@ -1522,6 +1782,9 @@ async fn try_claim_quest(
         .await
     {
         Ok(_) => {
+            if let Ok(mut st) = shared.lock() {
+                st.manual_claim_ids.remove(&quest.id);
+            }
             push_log(
                 shared,
                 ctx,
@@ -1529,24 +1792,32 @@ async fn try_claim_quest(
                 &format!("Claimed '{}'!", quest.reward_name),
                 LogLevel::Success,
             );
+            true
         }
         Err(DiscordApiError::CaptchaRequired { .. }) => {
+            if let Ok(mut st) = shared.lock() {
+                st.manual_claim_ids.insert(quest.id.clone());
+            }
             push_log(
                 shared,
                 ctx,
                 "MANUAL",
                 &format!(
-                    "Verification/CAPTCHA required to claim '{}'. Please claim inside Discord Quests.",
+                    "Verification/CAPTCHA required to claim '{}'. Click 'Claim in Discord' on the quest card.",
                     quest.name
                 ),
                 LogLevel::Warn,
             );
+            false
         }
         Err(e) => {
+            if let Ok(mut st) = shared.lock() {
+                st.manual_claim_ids.insert(quest.id.clone());
+            }
             let hint = if quest.is_orb_reward {
                 "Discord Orbs often require claiming inside Discord Quests."
             } else {
-                "Please claim inside Discord Quests."
+                "Click 'Claim in Discord' to claim manually."
             };
             push_log(
                 shared,
@@ -1555,6 +1826,7 @@ async fn try_claim_quest(
                 &format!("Auto-claim failed for '{}': {e} ({hint})", quest.name),
                 LogLevel::Warn,
             );
+            false
         }
     }
 }

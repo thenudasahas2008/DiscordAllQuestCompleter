@@ -50,10 +50,20 @@ pub struct DiscoveredToken {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppPreferences {
+    #[serde(default)]
     pub theme_idx: usize,
+    #[serde(default = "default_true")]
     pub auto_enroll: bool,
+    #[serde(default)]
     pub concurrent_mode: bool,
+    #[serde(default = "default_true")]
     pub auto_claim: bool,
+    #[serde(default)]
+    pub auto_start: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 impl Default for AppPreferences {
@@ -63,6 +73,7 @@ impl Default for AppPreferences {
             auto_enroll: true,
             concurrent_mode: false,
             auto_claim: true,
+            auto_start: false,
         }
     }
 }

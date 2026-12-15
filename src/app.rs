@@ -1,6 +1,9 @@
 use crate::discord::models::{NormalizedQuest, QuestState, TaskType};
-use crate::engine::{ConnectionState, EngineCmd, EngineHandle, LogLevel, SharedAppState};
+use crate::engine::{
+    ConnectionState, EngineCmd, EngineHandle, LogLevel, SharedAppState, UpdateStatus,
+};
 use crate::session::{load_preferences, save_preferences};
+use crate::updater::{open_url_in_browser_or_discord, APP_VERSION, GITHUB_RELEASES_PAGE};
 use eframe::egui::{
     self, Align, Color32, ColorImage, FontId, Label, Layout, Margin, RichText, Rounding, Stroke,
     TextureHandle, TextureOptions, Vec2,
@@ -65,6 +68,26 @@ const THEMES: &[ThemePalette] = &[
         border: Color32::from_rgb(44, 63, 92),
         accent: Color32::from_rgb(59, 130, 246),
         accent_secondary: Color32::from_rgb(56, 189, 248),
+    },
+    ThemePalette {
+        name: "Crimson Pulse",
+        bg_root: Color32::from_rgb(16, 8, 12),
+        bg_sidebar: Color32::from_rgb(24, 11, 17),
+        bg_panel: Color32::from_rgb(33, 16, 24),
+        bg_card: Color32::from_rgb(44, 21, 32),
+        border: Color32::from_rgb(78, 36, 56),
+        accent: Color32::from_rgb(244, 63, 94),
+        accent_secondary: Color32::from_rgb(251, 146, 60),
+    },
+    ThemePalette {
+        name: "Amber Dusk",
+        bg_root: Color32::from_rgb(15, 11, 8),
+        bg_sidebar: Color32::from_rgb(22, 16, 11),
+        bg_panel: Color32::from_rgb(31, 23, 15),
+        bg_card: Color32::from_rgb(41, 30, 20),
+        border: Color32::from_rgb(74, 54, 34),
+        accent: Color32::from_rgb(245, 158, 11),
+        accent_secondary: Color32::from_rgb(234, 88, 12),
     },
 ];
 
@@ -252,7 +275,7 @@ impl QuestStudioApp {
                         .color(TEXT_PRIMARY),
                 );
                 ui.label(
-                    RichText::new("v0.2.0 • Rust Native")
+                    RichText::new(format!("v{APP_VERSION} • Rust Native"))
                         .size(11.0)
                         .color(TEXT_MUTED),
                 );
@@ -377,7 +400,19 @@ impl QuestStudioApp {
             t,
         );
         ui.add_space(6.0);
-        sidebar_nav_item(ui, &mut self.active_tab, ActiveTab::Settings, "Settings", "", t);
+        let settings_badge = if matches!(st.update_status, UpdateStatus::Available { .. }) {
+            "NEW"
+        } else {
+            ""
+        };
+        sidebar_nav_item(
+            ui,
+            &mut self.active_tab,
+            ActiveTab::Settings,
+            "Settings",
+            settings_badge,
+            t,
+        );
         ui.add_space(6.0);
         sidebar_nav_item(
             ui,
@@ -507,6 +542,66 @@ impl QuestStudioApp {
     }
 
     fn render_dashboard(&mut self, ui: &mut egui::Ui, st: &SharedAppState, t: ThemePalette) {
+        // Update Available Banner (when a newer GitHub release is detected)
+        if let UpdateStatus::Available {
+            ref tag,
+            ref html_url,
+            ref exe_url,
+        } = st.update_status
+        {
+            egui::Frame::none()
+                .fill(Color32::from_rgb(20, 56, 36))
+                .rounding(Rounding::same(10.0))
+                .stroke(Stroke::new(1.0_f32, ACCENT_GREEN))
+                .inner_margin(Margin::symmetric(14.0, 9.0))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        pill(ui, "UPDATE", ACCENT_GREEN, Color32::WHITE);
+                        ui.label(
+                            RichText::new(format!(
+                                "New Quest Studio version {tag} is available on GitHub (current v{APP_VERSION})."
+                            ))
+                            .strong()
+                            .size(12.5)
+                            .color(TEXT_PRIMARY),
+                        );
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if ui
+                                .add(
+                                    egui::Button::new(
+                                        RichText::new("Release Notes")
+                                            .size(11.5)
+                                            .color(TEXT_PRIMARY),
+                                    )
+                                    .fill(t.bg_card)
+                                    .rounding(Rounding::same(6.0)),
+                                )
+                                .clicked()
+                            {
+                                open_url_in_browser_or_discord(html_url);
+                            }
+                            if exe_url.is_some()
+                                && ui
+                                    .add(
+                                        egui::Button::new(
+                                            RichText::new("Update Now")
+                                                .strong()
+                                                .size(11.5)
+                                                .color(Color32::WHITE),
+                                        )
+                                        .fill(ACCENT_GREEN)
+                                        .rounding(Rounding::same(6.0)),
+                                    )
+                                    .clicked()
+                            {
+                                self.engine.send(EngineCmd::InstallUpdate);
+                            }
+                        });
+                    });
+                });
+            ui.add_space(10.0);
+        }
+
         // Hero Active Quest Banner
         if let Some(active_id) = st.active_quest_ids.iter().next() {
             if let Some(aq) = st.quests.iter().find(|q| &q.id == active_id) {
@@ -709,6 +804,26 @@ impl QuestStudioApp {
                         .changed();
                     if changed {
                         self.engine.send(EngineCmd::UpdateOptions(opts));
+                    }
+
+                    if ready_claim > 0 {
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if ui
+                                .add(
+                                    egui::Button::new(
+                                        RichText::new(format!("Claim All Ready ({ready_claim})"))
+                                            .strong()
+                                            .size(12.0)
+                                            .color(Color32::WHITE),
+                                    )
+                                    .fill(ACCENT_GREEN)
+                                    .rounding(Rounding::same(6.0)),
+                                )
+                                .clicked()
+                            {
+                                self.engine.send(EngineCmd::ClaimAllReady);
+                            }
+                        });
                     }
                 });
             });
@@ -1083,7 +1198,22 @@ impl QuestStudioApp {
                             self.engine.send(EngineCmd::SkipQuest(q.id.clone()));
                         }
                     } else if q.state == QuestState::Completed {
-                        if ui
+                        if st.manual_claim_ids.contains(&q.id) {
+                            if ui
+                                .add(
+                                    egui::Button::new(
+                                        RichText::new("Claim in Discord")
+                                            .strong()
+                                            .color(Color32::WHITE),
+                                    )
+                                    .fill(ACCENT_AMBER)
+                                    .rounding(Rounding::same(6.0)),
+                                )
+                                .clicked()
+                            {
+                                open_url_in_browser_or_discord("discord://-/quest-home");
+                            }
+                        } else if ui
                             .add(
                                 egui::Button::new(
                                     RichText::new("Claim Reward")
@@ -1229,33 +1359,64 @@ impl QuestStudioApp {
                                 .color(TEXT_MUTED),
                         );
                         ui.add_space(10.0);
-                        ui.columns(4, |cols| {
-                            for (idx, pal) in THEMES.iter().enumerate() {
-                                let selected = self.theme_idx == idx;
-                                let btn = egui::Button::new(
-                                    RichText::new(pal.name).strong().color(if selected {
-                                        Color32::WHITE
-                                    } else {
-                                        TEXT_PRIMARY
-                                    }),
-                                )
-                                .fill(if selected { pal.accent } else { pal.bg_panel })
-                                .stroke(Stroke::new(
-                                    if selected { 1.5_f32 } else { 1.0_f32 },
-                                    if selected { pal.accent } else { pal.border },
-                                ))
-                                .min_size(Vec2::new(cols[idx].available_width(), 34.0))
-                                .rounding(Rounding::same(7.0));
+                        for chunk_start in (0..THEMES.len()).step_by(3) {
+                            ui.columns(3, |cols| {
+                                for offset in 0..3 {
+                                    let idx = chunk_start + offset;
+                                    if idx >= THEMES.len() {
+                                        continue;
+                                    }
+                                    let pal = THEMES[idx];
+                                    let selected = self.theme_idx == idx;
+                                    let ui_col = &mut cols[offset];
+                                    let resp = egui::Frame::none()
+                                        .fill(if selected { pal.bg_card } else { pal.bg_panel })
+                                        .rounding(Rounding::same(8.0))
+                                        .stroke(Stroke::new(
+                                            if selected { 1.8_f32 } else { 1.0_f32 },
+                                            if selected { pal.accent } else { pal.border },
+                                        ))
+                                        .inner_margin(Margin::symmetric(12.0, 10.0))
+                                        .show(ui_col, |ui| {
+                                            ui.set_width(ui.available_width());
+                                            ui.horizontal(|ui| {
+                                                let (r1, _) = ui.allocate_exact_size(
+                                                    Vec2::splat(14.0),
+                                                    egui::Sense::hover(),
+                                                );
+                                                ui.painter().circle_filled(r1.center(), 7.0, pal.accent);
+                                                let (r2, _) = ui.allocate_exact_size(
+                                                    Vec2::splat(14.0),
+                                                    egui::Sense::hover(),
+                                                );
+                                                ui.painter().circle_filled(
+                                                    r2.center(),
+                                                    7.0,
+                                                    pal.accent_secondary,
+                                                );
+                                                ui.add_space(4.0);
+                                                ui.label(
+                                                    RichText::new(pal.name)
+                                                        .strong()
+                                                        .size(12.5)
+                                                        .color(TEXT_PRIMARY),
+                                                );
+                                            });
+                                        })
+                                        .response
+                                        .interact(egui::Sense::click());
 
-                                if cols[idx].add(btn).clicked() {
-                                    self.theme_idx = idx;
-                                    apply_theme(ctx, *pal);
-                                    let mut prefs = load_preferences();
-                                    prefs.theme_idx = idx;
-                                    save_preferences(&prefs);
+                                    if resp.clicked() {
+                                        self.theme_idx = idx;
+                                        apply_theme(ctx, pal);
+                                        let mut prefs = load_preferences();
+                                        prefs.theme_idx = idx;
+                                        save_preferences(&prefs);
+                                    }
                                 }
-                            }
-                        });
+                            });
+                            ui.add_space(8.0);
+                        }
                     });
 
                 ui.add_space(12.0);
@@ -1403,10 +1564,138 @@ impl QuestStudioApp {
                                 "Auto-Claim rewards upon 100% completion",
                             )
                             .changed();
+                        changed |= ui
+                            .checkbox(
+                                &mut opts.auto_start,
+                                "Auto-Start eligible quests automatically on launch",
+                            )
+                            .changed();
 
                         if changed {
                             self.engine.send(EngineCmd::UpdateOptions(opts));
                         }
+                    });
+
+                ui.add_space(12.0);
+
+                // GitHub Updates & Auto-Updater
+                egui::Frame::none()
+                    .fill(t.bg_card)
+                    .rounding(Rounding::same(11.0))
+                    .stroke(Stroke::new(1.0_f32, t.border))
+                    .inner_margin(Margin::same(16.0))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.label(
+                            RichText::new("Application Updates (GitHub Releases)")
+                                .size(15.5)
+                                .strong()
+                                .color(TEXT_PRIMARY),
+                        );
+                        ui.add_space(4.0);
+                        ui.label(
+                            RichText::new(format!("Installed version: v{APP_VERSION}"))
+                                .size(12.0)
+                                .color(TEXT_MUTED),
+                        );
+                        ui.add_space(6.0);
+
+                        let (status_msg, status_col) = match &st.update_status {
+                            UpdateStatus::Idle => (
+                                "Click 'Check for Updates' to check GitHub for newer releases."
+                                    .to_string(),
+                                TEXT_MUTED,
+                            ),
+                            UpdateStatus::Checking => {
+                                ("Checking GitHub Releases...".to_string(), ACCENT_CYAN)
+                            }
+                            UpdateStatus::UpToDate(v) => {
+                                (format!("Up to date (v{v})."), ACCENT_GREEN)
+                            }
+                            UpdateStatus::Available { tag, .. } => (
+                                format!("New release available: {tag} (current v{APP_VERSION})!"),
+                                ACCENT_GREEN,
+                            ),
+                            UpdateStatus::Downloading(tag) => {
+                                (format!("Downloading {tag}..."), ACCENT_CYAN)
+                            }
+                            UpdateStatus::ReadyToRestart => (
+                                "Update downloaded; applying and restarting...".to_string(),
+                                ACCENT_GREEN,
+                            ),
+                            UpdateStatus::Error(e) => {
+                                (format!("Update check error: {e}"), ACCENT_AMBER)
+                            }
+                        };
+                        ui.label(RichText::new(status_msg).color(status_col));
+                        ui.add_space(10.0);
+
+                        ui.horizontal(|ui| {
+                            let checking = matches!(
+                                st.update_status,
+                                UpdateStatus::Checking | UpdateStatus::Downloading(_)
+                            );
+                            if ui
+                                .add_enabled(
+                                    !checking,
+                                    egui::Button::new(
+                                        RichText::new("Check for Updates").color(TEXT_PRIMARY),
+                                    )
+                                    .fill(t.bg_panel)
+                                    .stroke(Stroke::new(1.0_f32, t.border))
+                                    .rounding(Rounding::same(7.0)),
+                                )
+                                .clicked()
+                            {
+                                self.engine.send(EngineCmd::CheckUpdates(false));
+                            }
+
+                            if let UpdateStatus::Available {
+                                html_url, exe_url, ..
+                            } = &st.update_status
+                            {
+                                if exe_url.is_some()
+                                    && ui
+                                        .add(
+                                            egui::Button::new(
+                                                RichText::new("Download & Update")
+                                                    .strong()
+                                                    .color(Color32::WHITE),
+                                            )
+                                            .fill(ACCENT_GREEN)
+                                            .rounding(Rounding::same(7.0)),
+                                        )
+                                        .clicked()
+                                {
+                                    self.engine.send(EngineCmd::InstallUpdate);
+                                }
+                                if ui
+                                    .add(
+                                        egui::Button::new(
+                                            RichText::new("Open Release Page").color(TEXT_PRIMARY),
+                                        )
+                                        .fill(t.bg_panel)
+                                        .stroke(Stroke::new(1.0_f32, t.border))
+                                        .rounding(Rounding::same(7.0)),
+                                    )
+                                    .clicked()
+                                {
+                                    open_url_in_browser_or_discord(html_url);
+                                }
+                            } else if ui
+                                .add(
+                                    egui::Button::new(
+                                        RichText::new("Open GitHub Releases").color(TEXT_PRIMARY),
+                                    )
+                                    .fill(t.bg_panel)
+                                    .stroke(Stroke::new(1.0_f32, t.border))
+                                    .rounding(Rounding::same(7.0)),
+                                )
+                                .clicked()
+                            {
+                                open_url_in_browser_or_discord(GITHUB_RELEASES_PAGE);
+                            }
+                        });
                     });
             });
     }
