@@ -94,7 +94,15 @@ fn main() -> anyhow::Result<()> {
     let dirty_for_load = Arc::clone(&dirty_pending);
 
     let webview = WebViewBuilder::new_with_web_context(&mut web_context)
-        .with_html(UI_HTML)
+        .with_custom_protocol("queststudio".into(), |_id, _req| {
+            wry::http::Response::builder()
+                .status(200)
+                .header("Content-Type", "text/html; charset=utf-8")
+                .header("Cache-Control", "no-store")
+                .body(std::borrow::Cow::Borrowed(UI_HTML.as_bytes()))
+                .unwrap_or_else(|_| wry::http::Response::new(std::borrow::Cow::Borrowed(b"")))
+        })
+        .with_url("queststudio://localhost/")
         .with_background_color((9, 7, 18, 255))
         .with_devtools(false)
         .with_ipc_handler(move |req| {

@@ -948,11 +948,11 @@
           <div class="topbar-sub" id="topbar-sub">Connecting...</div>
         </div>
         <div class="topbar-actions">
-          <button class="btn" id="btn-top-refresh" onclick="ipc({cmd:'refresh_quests'})">
+          <button class="btn" id="btn-top-refresh" onclick="sendIpc({cmd:'refresh_quests'})">
             <svg id="top-refresh-ico" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>
             <span id="top-refresh-txt">Refresh</span>
           </button>
-          <button class="btn" onclick="ipc({cmd:'rediscover'})">Switch / Re-Scan</button>
+          <button class="btn" onclick="sendIpc({cmd:'rediscover'})">Switch / Re-Scan</button>
         </div>
       </header>
 
@@ -984,7 +984,7 @@ let searchQuery = "";
 let manualTokenDraft = "";
 let appliedTheme = -1;
 
-function ipc(payload) {
+function sendIpc(payload) {
   if (window.ipc && typeof window.ipc.postMessage === "function") {
     window.ipc.postMessage(JSON.stringify(payload));
   }
@@ -1039,7 +1039,7 @@ function setLayout(l) {
 function toggleOption(key, val) {
   if (!appState) return;
   const opts = { ...appState.options, [key]: val };
-  ipc({ cmd: "update_options", options: opts });
+  sendIpc({ cmd: "update_options", options: opts });
 }
 
 function submitManualToken() {
@@ -1047,7 +1047,7 @@ function submitManualToken() {
   const val = (el ? el.value : manualTokenDraft).trim();
   if (!val) return;
   manualTokenDraft = "";
-  ipc({ cmd: "manual_token", token: val });
+  sendIpc({ cmd: "manual_token", token: val });
   setTab("dashboard");
 }
 
@@ -1135,16 +1135,16 @@ function render() {
     if (st.connection === "connected") {
       footer.innerHTML = `
         ${running
-          ? `<button class="btn btn-red btn-full" onclick="ipc({cmd:'stop_all'})">⏹ Stop All Quests</button>`
-          : `<button class="btn btn-primary btn-full" onclick="setTab('dashboard');ipc({cmd:'start_all'})">▶ Start All Quests</button>`
+          ? `<button class="btn btn-red btn-full" onclick="sendIpc({cmd:'stop_all'})">⏹ Stop All Quests</button>`
+          : `<button class="btn btn-primary btn-full" onclick="setTab('dashboard');sendIpc({cmd:'start_all'})">▶ Start All Quests</button>`
         }
-        <button class="btn btn-full" ${st.is_refreshing ? "disabled" : ""} onclick="ipc({cmd:'refresh_quests'})">
+        <button class="btn btn-full" ${st.is_refreshing ? "disabled" : ""} onclick="sendIpc({cmd:'refresh_quests'})">
           <svg class="${st.is_refreshing ? "spin" : ""}" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>
           ${st.is_refreshing ? "Refreshing..." : "Refresh Quests"}
         </button>
       `;
     } else {
-      footer.innerHTML = `<button class="btn btn-primary btn-full" onclick="ipc({cmd:'rediscover'})">Re-Scan Session</button>`;
+      footer.innerHTML = `<button class="btn btn-primary btn-full" onclick="sendIpc({cmd:'rediscover'})">Re-Scan Session</button>`;
     }
   }
 
@@ -1218,8 +1218,8 @@ function renderUpdateBanner(st) {
         <span style="font-weight:600;">New release <b>${esc(u.tag)}</b> is available on GitHub (current v${esc(st.app_version)}).</span>
       </div>
       <div style="display:flex;gap:8px;">
-        ${u.has_exe ? `<button class="btn btn-green btn-sm" onclick="ipc({cmd:'install_update'})">Update Now</button>` : ""}
-        <button class="btn btn-sm" onclick="ipc({cmd:'open_url',url:'${esc(u.html_url)}'})">Release Notes</button>
+        ${u.has_exe ? `<button class="btn btn-green btn-sm" onclick="sendIpc({cmd:'install_update'})">Update Now</button>` : ""}
+        <button class="btn btn-sm" onclick="sendIpc({cmd:'open_url',url:'${esc(u.html_url)}'})">Release Notes</button>
       </div>
     </div>
   `;
@@ -1244,8 +1244,8 @@ function renderDashboard(st) {
             ${st.active_count > 1 ? `<span class="pill pink">+${st.active_count - 1} concurrent</span>` : ""}
           </div>
           <div style="display:flex;gap:7px;">
-            <button class="btn btn-sm" onclick="ipc({cmd:'skip_quest',id:'${esc(runningQuest.id)}'})">Skip</button>
-            <button class="btn btn-red btn-sm" onclick="ipc({cmd:'stop_all'})">Stop</button>
+            <button class="btn btn-sm" onclick="sendIpc({cmd:'skip_quest',id:'${esc(runningQuest.id)}'})">Skip</button>
+            <button class="btn btn-red btn-sm" onclick="sendIpc({cmd:'stop_all'})">Stop</button>
           </div>
         </div>
         <div>
@@ -1313,7 +1313,7 @@ function renderDashboard(st) {
           <label class="check-label"><input type="checkbox" ${st.options.concurrent_mode?'checked':''} onchange="toggleOption('concurrent_mode', this.checked)"/> Concurrent mode</label>
           <label class="check-label"><input type="checkbox" ${st.options.auto_claim?'checked':''} onchange="toggleOption('auto_claim', this.checked)"/> Auto-Claim rewards</label>
         </div>
-        ${readyClaim > 0 ? `<button class="btn btn-green btn-sm" onclick="ipc({cmd:'claim_all_ready'})">Claim All Ready (${readyClaim})</button>` : ""}
+        ${readyClaim > 0 ? `<button class="btn btn-green btn-sm" onclick="sendIpc({cmd:'claim_all_ready'})">Claim All Ready (${readyClaim})</button>` : ""}
       </div>
     </div>
   `;
@@ -1363,13 +1363,13 @@ function renderDashboard(st) {
 
       let actionBtn = "";
       if (q.is_running) {
-        actionBtn = `<button class="btn btn-sm" onclick="ipc({cmd:'skip_quest',id:'${esc(q.id)}'})">Skip</button>`;
+        actionBtn = `<button class="btn btn-sm" onclick="sendIpc({cmd:'skip_quest',id:'${esc(q.id)}'})">Skip</button>`;
       } else if (q.state === "completed") {
         actionBtn = q.manual_claim_required
-          ? `<button class="btn btn-amber btn-sm" onclick="ipc({cmd:'open_url',url:'discord://-/quest-home'})">Claim in Discord</button>`
-          : `<button class="btn btn-green btn-sm" onclick="ipc({cmd:'claim_quest',id:'${esc(q.id)}'})">Claim Reward</button>`;
+          ? `<button class="btn btn-amber btn-sm" onclick="sendIpc({cmd:'open_url',url:'discord://-/quest-home'})">Claim in Discord</button>`
+          : `<button class="btn btn-green btn-sm" onclick="sendIpc({cmd:'claim_quest',id:'${esc(q.id)}'})">Claim Reward</button>`;
       } else if (q.auto_completable && !q.expired && q.state !== "claimed" && !st.running_batch) {
-        actionBtn = `<button class="btn btn-primary btn-sm" onclick="ipc({cmd:'start_single',id:'${esc(q.id)}'})">▶ Run Quest</button>`;
+        actionBtn = `<button class="btn btn-primary btn-sm" onclick="sendIpc({cmd:'start_single',id:'${esc(q.id)}'})">▶ Run Quest</button>`;
       }
 
       const doneBar = q.state === "completed" || q.state === "claimed";
@@ -1438,7 +1438,7 @@ function renderOnboarding(st) {
       </div>
       ${notes ? `<div class="notes-box">${notes}</div>` : ""}
       <div style="display:flex;gap:10px;margin-top:6px;">
-        <button class="btn btn-primary" onclick="ipc({cmd:'rediscover'})">Retry Auto-Discovery</button>
+        <button class="btn btn-primary" onclick="sendIpc({cmd:'rediscover'})">Retry Auto-Discovery</button>
         <button class="btn" onclick="setTab('settings')">Open Settings (Manual Token)</button>
       </div>
     </div>
@@ -1447,7 +1447,7 @@ function renderOnboarding(st) {
 
 function renderSettings(st) {
   const themeCards = THEMES.map((t, i) => `
-    <button class="theme-card ${st.theme_idx === i ? 'selected' : ''}" onclick="ipc({cmd:'set_theme',index:${i}})">
+    <button class="theme-card ${st.theme_idx === i ? 'selected' : ''}" onclick="sendIpc({cmd:'set_theme',index:${i}})">
       <span class="swatch" style="background:linear-gradient(135deg,${t.accent},${t.accent2});"></span>
       <span>${esc(t.name)}</span>
     </button>
@@ -1484,7 +1484,7 @@ function renderSettings(st) {
         ${st.devtools_notes?.length ? `<div style="color:var(--cyan)">DevTools settings.json enabled: ${esc(st.devtools_notes.join(", "))}</div>` : ""}
       </div>
       <div>
-        <button class="btn btn-primary" onclick="ipc({cmd:'rediscover'})">Re-Scan Discord Desktop (LevelDB + DPAPI)</button>
+        <button class="btn btn-primary" onclick="sendIpc({cmd:'rediscover'})">Re-Scan Discord Desktop (LevelDB + DPAPI)</button>
       </div>
       <div style="border-top:1px solid rgba(255,255,255,0.06);padding-top:10px;">
         <div style="font-weight:600;margin-bottom:6px;">Manual Token Backup (if Discord Desktop is not installed)</div>
@@ -1538,9 +1538,9 @@ function renderSettings(st) {
       </div>
       <div style="font-size:12.5px;color:${updColor};font-weight:600;">${esc(updMsg)}</div>
       <div style="display:flex;gap:8px;flex-wrap:wrap;">
-        <button class="btn" ${u.kind==='checking'||u.kind==='downloading'?'disabled':''} onclick="ipc({cmd:'check_updates'})">Check for Updates</button>
-        ${u.kind==='available' && u.has_exe ? `<button class="btn btn-green" onclick="ipc({cmd:'install_update'})">Download & Update</button>` : ""}
-        <button class="btn" onclick="ipc({cmd:'open_url',url:'${esc(u.kind==='available'?u.html_url:'https://github.com/thenudasahas2008/DiscordAllQuestCompleter/releases/latest')}'})">Open GitHub Releases</button>
+        <button class="btn" ${u.kind==='checking'||u.kind==='downloading'?'disabled':''} onclick="sendIpc({cmd:'check_updates'})">Check for Updates</button>
+        ${u.kind==='available' && u.has_exe ? `<button class="btn btn-green" onclick="sendIpc({cmd:'install_update'})">Download & Update</button>` : ""}
+        <button class="btn" onclick="sendIpc({cmd:'open_url',url:'${esc(u.kind==='available'?u.html_url:'https://github.com/thenudasahas2008/DiscordAllQuestCompleter/releases/latest')}'})">Open GitHub Releases</button>
       </div>
     </div>
   `;
@@ -1560,20 +1560,20 @@ function renderLogs(st) {
   return `
     <div style="display:flex;justify-content:space-between;align-items:center;">
       <div style="font-size:12.5px;color:var(--muted);">Live REST API, Gateway, and quest runner events</div>
-      <button class="btn btn-sm" onclick="ipc({cmd:'clear_logs'})">Clear Logs</button>
+      <button class="btn btn-sm" onclick="sendIpc({cmd:'clear_logs'})">Clear Logs</button>
     </div>
     <div class="logs-panel" id="logs-panel">${rows}</div>
   `;
 }
 
 // Notify Rust backend as soon as WebView2 script is ready, with safety retry until initial state arrives
-ipc({ cmd: "ui_ready" });
+sendIpc({ cmd: "ui_ready" });
 const __bootPoll = setInterval(() => {
   if (appState) {
     clearInterval(__bootPoll);
     return;
   }
-  ipc({ cmd: "ui_ready" });
+  sendIpc({ cmd: "ui_ready" });
 }, 250);
 </script>
 </body>
