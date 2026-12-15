@@ -14,9 +14,9 @@ use crate::updater::{
     check_latest_release, download_and_stage_update, is_newer_version, APP_VERSION,
 };
 use chrono::{DateTime, Local, Utc};
-use eframe::egui;
 use futures_util::future::join_all;
 use rand::Rng;
+use serde::Serialize;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -25,7 +25,10 @@ use tokio::sync::{mpsc, watch};
 const MAX_LOG_ENTRIES: usize = 300;
 const HEARTBEAT_INTERVAL_SECS: u64 = 20;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub type StateNotifier = Arc<dyn Fn() + Send + Sync>;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ConnectionState {
     Connecting,
     Connected,
@@ -33,15 +36,8 @@ pub enum ConnectionState {
     Error,
 }
 
-#[derive(Debug, Clone)]
-pub struct AvatarPixels {
-    pub cache_key: String,
-    pub width: usize,
-    pub height: usize,
-    pub rgba: Vec<u8>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum LogLevel {
     Info,
     Success,
@@ -49,7 +45,7 @@ pub enum LogLevel {
     Error,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize)]
 pub struct LogEntry {
     pub timestamp: String,
     pub tag: String,
@@ -57,22 +53,7 @@ pub struct LogEntry {
     pub level: LogLevel,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum UpdateStatus {
-    Idle,
-    Checking,
-    UpToDate(String),
-    Available {
-        tag: String,
-        html_url: String,
-        exe_url: Option<String>,
-    },
-    Downloading(String),
-    ReadyToRestart,
-    Error(String),
-}
-
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize)]
 pub struct EngineOptions {
     pub auto_enroll: bool,
     pub concurrent_mode: bool,
@@ -91,16 +72,39 @@ impl Default for EngineOptions {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum UpdateStatus {
+    Idle,
+    Checking,
+    UpToDate {
+        version: String,
+    },
+    Available {
+        tag: String,
+        html_url: String,
+        has_exe: bool,
+    },
+    Downloading {
+        tag: String,
+    },
+    ReadyToRestart,
+    Error {
+        message: String,
+    },
+}
+
 #[derive(Debug, Clone)]
 pub struct SharedAppState {
     pub connection: ConnectionState,
     pub status_detail: String,
     pub gateway_connected: bool,
+    pub is_refreshing: bool,
     pub user: Option<UserProfile>,
-    pub avatar: Option<AvatarPixels>,
     pub token_source: Option<String>,
     pub session_path_hint: String,
     pub build_number: u64,
+    pub theme_idx: usize,
     pub quests: Vec<NormalizedQuest>,
     pub active_quest_ids: HashSet<String>,
     pub manual_claim_ids: HashSet<String>,
@@ -108,6 +112,7 @@ pub struct SharedAppState {
     pub running_batch: bool,
     pub options: EngineOptions,
     pub update_status: UpdateStatus,
+    pub update_exe_url: Option<String>,
     pub logs: VecDeque<LogEntry>,
     pub discovery_notes: Vec<String>,
     pub devtools_notes: Vec<String>,
@@ -123,11 +128,12 @@ impl Default for SharedAppState {
             connection: ConnectionState::Connecting,
             status_detail: "Connecting...".to_string(),
             gateway_connected: false,
+            is_refreshing: false,
             user: None,
-            avatar: None,
             token_source: None,
             session_path_hint,
             build_number: DEFAULT_BUILD_NUMBER,
+            theme_idx: prefs.theme_idx.min(5),
             quests: Vec::new(),
             active_quest_ids: HashSet::new(),
             manual_claim_ids: HashSet::new(),
@@ -140,10 +146,194 @@ impl Default for SharedAppState {
                 auto_start: prefs.auto_start,
             },
             update_status: UpdateStatus::Idle,
+            update_exe_url: None,
             logs: VecDeque::with_capacity(MAX_LOG_ENTRIES),
             discovery_notes: Vec::new(),
             devtools_notes: Vec::new(),
         }
+    }
+}
+
+#[derive(Serialize)]
+struct UiUserDto<'a> {
+    id: &'a str,
+    username: &'a str,
+    display_name: String,
+    avatar_url: String,
+}
+
+#[derive(Serialize)]
+struct UiQuestDto<'a> {
+    id: &'a str,
+    name: &'a str,
+    application_name: &'a str,
+    reward_name: &'a str,
+    task_key: &'a str,
+    task_label: &'a str,
+    seconds_needed: u64,
+    seconds_done: u64,
+    progress_percent: f64,
+    state: String,
+    expires_at: Option<String>,
+    expired: bool,
+    auto_completable: bool,
+    interactive: bool,
+    is_running: bool,
+    manual_claim_required: bool,
+}
+
+#[derive(Serialize)]
+struct UiSnapshotDto<'a> {
+    app_version: &'static str,
+    connection: ConnectionState,
+    status_detail: &'a str,
+    gateway_connected: bool,
+    is_refreshing: bool,
+    user: Option<UiUserDto<'a>>,
+    token_source: Option<&'a str>,
+    session_path_hint: &'a str,
+    build_number: u64,
+    theme_idx: usize,
+    running_batch: bool,
+    active_count: usize,
+    options: &'a EngineOptions,
+    update_status: &'a UpdateStatus,
+    quests: Vec<UiQuestDto<'a>>,
+    logs: Vec<&'a LogEntry>,
+    discovery_notes: &'a [String],
+    devtools_notes: &'a [String],
+}
+
+impl SharedAppState {
+    pub fn to_ui_json(&self) -> String {
+        let user_dto = self.user.as_ref().map(|u| {
+            let avatar_url = match u.avatar.as_deref() {
+                Some(hash) if !hash.is_empty() => format!(
+                    "https://cdn.discordapp.com/avatars/{}/{hash}.png?size=128",
+                    u.id
+                ),
+                _ => {
+                    let idx = u.id.parse::<u64>().unwrap_or(0) % 6;
+                    format!("https://cdn.discordapp.com/embed/avatars/{idx}.png")
+                }
+            };
+            let title = u
+                .global_name
+                .as_deref()
+                .filter(|s| !s.is_empty())
+                .unwrap_or(&u.username)
+                .to_string();
+            UiUserDto {
+                id: &u.id,
+                username: &u.username,
+                display_name: title,
+                avatar_url,
+            }
+        });
+
+        let mut quests_dto: Vec<UiQuestDto<'_>> = self
+            .quests
+            .iter()
+            .map(|q| {
+                let is_running = self.active_quest_ids.contains(&q.id);
+                let live_done = self
+                    .live_seconds_done
+                    .get(&q.id)
+                    .copied()
+                    .unwrap_or(q.seconds_done);
+                let effective_done = if q.completed_at.is_some() || q.claimed_at.is_some() {
+                    q.seconds_needed
+                } else {
+                    live_done.min(q.seconds_needed)
+                };
+                let pct = q.progress_percent_with(Some(effective_done));
+                let state_str = if is_running {
+                    "running".to_string()
+                } else {
+                    q.state.to_string().to_ascii_lowercase()
+                };
+                UiQuestDto {
+                    id: &q.id,
+                    name: &q.name,
+                    application_name: &q.application_name,
+                    reward_name: &q.reward_name,
+                    task_key: q.task_type.as_api_str(),
+                    task_label: short_task_label(&q.task_type),
+                    seconds_needed: q.seconds_needed,
+                    seconds_done: effective_done,
+                    progress_percent: pct,
+                    state: state_str,
+                    expires_at: q.expires_at.map(|d| d.format("%b %d").to_string()),
+                    expired: q.expired,
+                    auto_completable: q.task_type.is_auto_completable(),
+                    interactive: q.task_type.is_interactive(),
+                    is_running,
+                    manual_claim_required: self.manual_claim_ids.contains(&q.id),
+                }
+            })
+            .collect();
+
+        quests_dto.sort_by_key(|q| {
+            let prio = if q.is_running {
+                0
+            } else if q.state == "ready" || q.state == "enrolled" {
+                match q.task_key {
+                    "WATCH_VIDEO" | "WATCH_VIDEO_ON_MOBILE" => 1,
+                    "PLAY_ACTIVITY" => 2,
+                    "PLAY_ON_DESKTOP" => 3,
+                    "STREAM_ON_DESKTOP" => 4,
+                    _ => 5,
+                }
+            } else if q.state == "interactive" {
+                6
+            } else if q.state == "completed" {
+                7
+            } else if q.state == "claimed" {
+                8
+            } else {
+                9
+            };
+            (prio, q.seconds_needed)
+        });
+
+        let snapshot = UiSnapshotDto {
+            app_version: APP_VERSION,
+            connection: self.connection,
+            status_detail: &self.status_detail,
+            gateway_connected: self.gateway_connected,
+            is_refreshing: self.is_refreshing,
+            user: user_dto,
+            token_source: self.token_source.as_deref(),
+            session_path_hint: &self.session_path_hint,
+            build_number: self.build_number,
+            theme_idx: self.theme_idx,
+            running_batch: self.running_batch,
+            active_count: self.active_quest_ids.len(),
+            options: &self.options,
+            update_status: &self.update_status,
+            quests: quests_dto,
+            logs: self.logs.iter().collect(),
+            discovery_notes: &self.discovery_notes,
+            devtools_notes: &self.devtools_notes,
+        };
+
+        serde_json::to_string(&snapshot).unwrap_or_else(|_| "{}".to_string())
+    }
+}
+
+fn short_task_label(task: &TaskType) -> &'static str {
+    match task {
+        TaskType::WatchVideo => "Video",
+        TaskType::WatchVideoOnMobile => "Mobile Video",
+        TaskType::PlayOnDesktop => "Desktop Game",
+        TaskType::StreamOnDesktop => "Stream",
+        TaskType::PlayActivity => "Activity",
+        TaskType::AchievementInActivity => "Interactive",
+        TaskType::AchievementInGame => "In-Game",
+        TaskType::AchievementInPlatform => "Platform",
+        TaskType::PlayOnXbox => "Xbox",
+        TaskType::PlayOnPlaystation => "PlayStation",
+        TaskType::Unknown(_) => "Other",
     }
 }
 
@@ -160,6 +350,8 @@ pub enum EngineCmd {
     RediscoverSession,
     ManualToken(String),
     UpdateOptions(EngineOptions),
+    SetTheme(usize),
+    ClearLogs,
     SyncBuildNumber(u64),
     CheckUpdates(bool),
     InstallUpdate,
@@ -173,14 +365,14 @@ pub struct EngineHandle {
 }
 
 impl EngineHandle {
-    pub fn spawn(rt: &tokio::runtime::Runtime, ctx: egui::Context) -> Self {
+    pub fn spawn(rt: &tokio::runtime::Runtime, notifier: StateNotifier) -> Self {
         let (tx, rx) = mpsc::unbounded_channel();
         let tx_clone = tx.clone();
         let state = Arc::new(Mutex::new(SharedAppState::default()));
         let state_clone = Arc::clone(&state);
 
         rt.spawn(async move {
-            engine_loop(rx, state_clone, ctx, tx_clone).await;
+            engine_loop(rx, state_clone, notifier, tx_clone).await;
         });
 
         let handle = Self { tx, state };
@@ -204,14 +396,15 @@ struct ActiveContext {
 async fn engine_loop(
     mut rx: mpsc::UnboundedReceiver<EngineCmd>,
     shared: Arc<Mutex<SharedAppState>>,
-    ctx: egui::Context,
+    notify: StateNotifier,
     self_tx: mpsc::UnboundedSender<EngineCmd>,
 ) {
     let mut active: Option<ActiveContext> = None;
     let mut batch_cancel_tx: Option<watch::Sender<bool>> = None;
     let mut quest_cancels: Arc<Mutex<HashMap<String, watch::Sender<bool>>>> =
         Arc::new(Mutex::new(HashMap::new()));
-    let mut attempted_auto_claims: HashSet<String> = HashSet::new();
+    let attempted_auto_claims: Arc<tokio::sync::Mutex<HashSet<String>>> =
+        Arc::new(tokio::sync::Mutex::new(HashSet::new()));
 
     while let Some(cmd) = rx.recv().await {
         match cmd {
@@ -225,120 +418,21 @@ async fn engine_loop(
                 }
                 break;
             }
-            EngineCmd::CheckUpdates(silent) => {
-                let sh = Arc::clone(&shared);
-                let c = ctx.clone();
-                tokio::spawn(async move {
-                    if !silent {
-                        if let Ok(mut st) = sh.lock() {
-                            st.update_status = UpdateStatus::Checking;
-                        }
-                        c.request_repaint();
-                    }
-                    match check_latest_release().await {
-                        Ok(info) => {
-                            if is_newer_version(&info.tag, APP_VERSION) {
-                                push_log(
-                                    &sh,
-                                    &c,
-                                    "UPDATE",
-                                    &format!("New release available on GitHub: {} (current v{APP_VERSION})", info.tag),
-                                    LogLevel::Success,
-                                );
-                                if let Ok(mut st) = sh.lock() {
-                                    st.update_status = UpdateStatus::Available {
-                                        tag: info.tag,
-                                        html_url: info.html_url,
-                                        exe_url: info.exe_url,
-                                    };
-                                }
-                            } else {
-                                if !silent {
-                                    push_log(
-                                        &sh,
-                                        &c,
-                                        "UPDATE",
-                                        &format!("You are up to date (v{APP_VERSION})."),
-                                        LogLevel::Info,
-                                    );
-                                }
-                                if let Ok(mut st) = sh.lock() {
-                                    st.update_status = UpdateStatus::UpToDate(APP_VERSION.to_string());
-                                }
-                            }
-                        }
-                        Err(e) => {
-                            if !silent {
-                                push_log(
-                                    &sh,
-                                    &c,
-                                    "UPDATE",
-                                    &format!("Update check failed: {e}"),
-                                    LogLevel::Warn,
-                                );
-                            }
-                            if let Ok(mut st) = sh.lock() {
-                                st.update_status = UpdateStatus::Error(e.to_string());
-                            }
-                        }
-                    }
-                    c.request_repaint();
-                });
-            }
-            EngineCmd::InstallUpdate => {
-                let target_opt = shared.lock().ok().and_then(|st| match &st.update_status {
-                    UpdateStatus::Available { tag, exe_url, .. } => {
-                        exe_url.clone().map(|u| (tag.clone(), u))
-                    }
-                    _ => None,
-                });
-                if let Some((tag, exe_url)) = target_opt {
-                    let sh = Arc::clone(&shared);
-                    let c = ctx.clone();
-                    tokio::spawn(async move {
-                        if let Ok(mut st) = sh.lock() {
-                            st.update_status = UpdateStatus::Downloading(tag.clone());
-                        }
-                        c.request_repaint();
-                        push_log(
-                            &sh,
-                            &c,
-                            "UPDATE",
-                            &format!("Downloading {tag} from GitHub..."),
-                            LogLevel::Info,
-                        );
-                        match download_and_stage_update(&exe_url).await {
-                            Ok(()) => {
-                                if let Ok(mut st) = sh.lock() {
-                                    st.update_status = UpdateStatus::ReadyToRestart;
-                                }
-                                push_log(
-                                    &sh,
-                                    &c,
-                                    "UPDATE",
-                                    "Update staged; restarting Quest Studio...",
-                                    LogLevel::Success,
-                                );
-                                c.request_repaint();
-                                tokio::time::sleep(Duration::from_millis(600)).await;
-                                std::process::exit(0);
-                            }
-                            Err(e) => {
-                                if let Ok(mut st) = sh.lock() {
-                                    st.update_status = UpdateStatus::Error(e.to_string());
-                                }
-                                push_log(
-                                    &sh,
-                                    &c,
-                                    "ERROR",
-                                    &format!("Update download failed: {e}"),
-                                    LogLevel::Error,
-                                );
-                                c.request_repaint();
-                            }
-                        }
-                    });
+            EngineCmd::ClearLogs => {
+                if let Ok(mut st) = shared.lock() {
+                    st.logs.clear();
                 }
+                notify();
+            }
+            EngineCmd::SetTheme(idx) => {
+                let clamped = idx.min(5);
+                let mut prefs = load_preferences();
+                prefs.theme_idx = clamped;
+                save_preferences(&prefs);
+                if let Ok(mut st) = shared.lock() {
+                    st.theme_idx = clamped;
+                }
+                notify();
             }
             EngineCmd::UpdateOptions(opts) => {
                 let mut prefs = load_preferences();
@@ -350,7 +444,134 @@ async fn engine_loop(
                 if let Ok(mut st) = shared.lock() {
                     st.options = opts;
                 }
-                ctx.request_repaint();
+                notify();
+            }
+            EngineCmd::CheckUpdates(silent) => {
+                let sh = Arc::clone(&shared);
+                let nf = Arc::clone(&notify);
+                tokio::spawn(async move {
+                    if !silent {
+                        if let Ok(mut st) = sh.lock() {
+                            st.update_status = UpdateStatus::Checking;
+                        }
+                        nf();
+                    }
+                    match check_latest_release().await {
+                        Ok(info) => {
+                            if is_newer_version(&info.tag, APP_VERSION) {
+                                push_log(
+                                    &sh,
+                                    &nf,
+                                    "UPDATE",
+                                    &format!(
+                                        "New release available on GitHub: {} (current v{APP_VERSION})",
+                                        info.tag
+                                    ),
+                                    LogLevel::Success,
+                                );
+                                if let Ok(mut st) = sh.lock() {
+                                    let has_exe = info.exe_url.is_some();
+                                    st.update_exe_url = info.exe_url;
+                                    st.update_status = UpdateStatus::Available {
+                                        tag: info.tag,
+                                        html_url: info.html_url,
+                                        has_exe,
+                                    };
+                                }
+                            } else {
+                                if !silent {
+                                    push_log(
+                                        &sh,
+                                        &nf,
+                                        "UPDATE",
+                                        &format!("You are up to date (v{APP_VERSION})."),
+                                        LogLevel::Info,
+                                    );
+                                }
+                                if let Ok(mut st) = sh.lock() {
+                                    st.update_exe_url = None;
+                                    st.update_status = UpdateStatus::UpToDate {
+                                        version: APP_VERSION.to_string(),
+                                    };
+                                }
+                            }
+                        }
+                        Err(e) => {
+                            if !silent {
+                                push_log(
+                                    &sh,
+                                    &nf,
+                                    "UPDATE",
+                                    &format!("Update check failed: {e}"),
+                                    LogLevel::Warn,
+                                );
+                            }
+                            if let Ok(mut st) = sh.lock() {
+                                st.update_status = UpdateStatus::Error {
+                                    message: e.to_string(),
+                                };
+                            }
+                        }
+                    }
+                    nf();
+                });
+            }
+            EngineCmd::InstallUpdate => {
+                let target_opt = shared.lock().ok().and_then(|st| match &st.update_status {
+                    UpdateStatus::Available { tag, .. } => {
+                        st.update_exe_url.clone().map(|u| (tag.clone(), u))
+                    }
+                    _ => None,
+                });
+                if let Some((tag, exe_url)) = target_opt {
+                    let sh = Arc::clone(&shared);
+                    let nf = Arc::clone(&notify);
+                    tokio::spawn(async move {
+                        if let Ok(mut st) = sh.lock() {
+                            st.update_status = UpdateStatus::Downloading { tag: tag.clone() };
+                        }
+                        nf();
+                        push_log(
+                            &sh,
+                            &nf,
+                            "UPDATE",
+                            &format!("Downloading {tag} from GitHub..."),
+                            LogLevel::Info,
+                        );
+                        match download_and_stage_update(&exe_url).await {
+                            Ok(()) => {
+                                if let Ok(mut st) = sh.lock() {
+                                    st.update_status = UpdateStatus::ReadyToRestart;
+                                }
+                                push_log(
+                                    &sh,
+                                    &nf,
+                                    "UPDATE",
+                                    "Update staged; restarting Quest Studio...",
+                                    LogLevel::Success,
+                                );
+                                nf();
+                                tokio::time::sleep(Duration::from_millis(600)).await;
+                                std::process::exit(0);
+                            }
+                            Err(e) => {
+                                if let Ok(mut st) = sh.lock() {
+                                    st.update_status = UpdateStatus::Error {
+                                        message: e.to_string(),
+                                    };
+                                }
+                                push_log(
+                                    &sh,
+                                    &nf,
+                                    "ERROR",
+                                    &format!("Update download failed: {e}"),
+                                    LogLevel::Error,
+                                );
+                                nf();
+                            }
+                        }
+                    });
+                }
             }
             EngineCmd::SyncBuildNumber(new_num) => {
                 if let Some(ref mut act) = active {
@@ -359,9 +580,7 @@ async fn engine_loop(
                         if let Ok(rebuilt) = DiscordClient::new(&act.token, updated_props.clone()) {
                             act.super_props = updated_props;
                             act.client = rebuilt;
-                            if refresh_quests_inner(&act.client, &shared, &ctx).await {
-                                let _ = self_tx.send(EngineCmd::RediscoverSession);
-                            }
+                            let _ = self_tx.send(EngineCmd::RefreshQuests);
                         }
                     }
                 }
@@ -374,24 +593,25 @@ async fn engine_loop(
                         gw.shutdown();
                     }
                 }
-                active = bootstrap_session(&shared, &ctx, &self_tx, false).await;
+                active = bootstrap_session(&shared, &notify, &self_tx, false).await;
                 if let Some(ref act) = active {
-                    if refresh_quests_inner(&act.client, &shared, &ctx).await {
-                        let _ = self_tx.send(EngineCmd::RediscoverSession);
-                    } else {
-                        auto_claim_completed_if_enabled(
-                            &act.client,
-                            &shared,
-                            &ctx,
-                            &mut attempted_auto_claims,
-                        )
-                        .await;
-                        let should_autostart =
-                            shared.lock().map(|s| s.options.auto_start).unwrap_or(false);
-                        if should_autostart {
-                            let _ = self_tx.send(EngineCmd::StartAll);
+                    let cl = act.client.clone();
+                    let sh = Arc::clone(&shared);
+                    let nf = Arc::clone(&notify);
+                    let tx = self_tx.clone();
+                    let att = Arc::clone(&attempted_auto_claims);
+                    tokio::spawn(async move {
+                        if refresh_quests_inner(&cl, &sh, &nf).await {
+                            let _ = tx.send(EngineCmd::RediscoverSession);
+                        } else {
+                            auto_claim_completed_if_enabled(&cl, &sh, &nf, &att).await;
+                            let should_autostart =
+                                sh.lock().map(|s| s.options.auto_start).unwrap_or(false);
+                            if should_autostart {
+                                let _ = tx.send(EngineCmd::StartAll);
+                            }
                         }
-                    }
+                    });
                 }
             }
             EngineCmd::RediscoverSession => {
@@ -402,28 +622,18 @@ async fn engine_loop(
                         gw.shutdown();
                     }
                 }
-                attempted_auto_claims.clear();
+                attempted_auto_claims.lock().await.clear();
                 let _ = clear_saved_session();
                 push_log(
                     &shared,
-                    &ctx,
+                    &notify,
                     "SESSION",
                     "Cleared cached session.json; scanning Discord Desktop...",
                     LogLevel::Info,
                 );
-                active = bootstrap_session(&shared, &ctx, &self_tx, true).await;
-                if let Some(ref act) = active {
-                    if refresh_quests_inner(&act.client, &shared, &ctx).await {
-                        let _ = self_tx.send(EngineCmd::RediscoverSession);
-                    } else {
-                        auto_claim_completed_if_enabled(
-                            &act.client,
-                            &shared,
-                            &ctx,
-                            &mut attempted_auto_claims,
-                        )
-                        .await;
-                    }
+                active = bootstrap_session(&shared, &notify, &self_tx, true).await;
+                if active.is_some() {
+                    let _ = self_tx.send(EngineCmd::RefreshQuests);
                 }
             }
             EngineCmd::ManualToken(token) => {
@@ -434,10 +644,16 @@ async fn engine_loop(
                         gw.shutdown();
                     }
                 }
-                attempted_auto_claims.clear();
+                attempted_auto_claims.lock().await.clear();
                 let trimmed = token.trim().trim_matches('"').to_string();
                 if trimmed.is_empty() {
-                    push_log(&shared, &ctx, "AUTH", "Token cannot be empty.", LogLevel::Warn);
+                    push_log(
+                        &shared,
+                        &notify,
+                        "AUTH",
+                        "Token cannot be empty.",
+                        LogLevel::Warn,
+                    );
                     continue;
                 }
                 let build_num = shared
@@ -446,35 +662,35 @@ async fn engine_loop(
                     .unwrap_or(DEFAULT_BUILD_NUMBER);
                 let props = SuperProperties::desktop_default(build_num);
                 if let Some(act) =
-                    try_connect_with_token(&trimmed, "Manual Token", props, &shared, &ctx).await
+                    try_connect_with_token(&trimmed, "Manual Token", props, &shared, &notify).await
                 {
                     active = Some(act);
-                    if let Some(ref a) = active {
-                        let _ = refresh_quests_inner(&a.client, &shared, &ctx).await;
-                        auto_claim_completed_if_enabled(
-                            &a.client,
-                            &shared,
-                            &ctx,
-                            &mut attempted_auto_claims,
-                        )
-                        .await;
-                    }
+                    let _ = self_tx.send(EngineCmd::RefreshQuests);
                 }
             }
             EngineCmd::RefreshQuests => {
-                if let Some(ref act) = active {
-                    if refresh_quests_inner(&act.client, &shared, &ctx).await {
-                        let _ = self_tx.send(EngineCmd::RediscoverSession);
+                let Some(ref act) = active else {
+                    push_log(
+                        &shared,
+                        &notify,
+                        "REFRESH",
+                        "Still connecting — scanning session first...",
+                        LogLevel::Info,
+                    );
+                    continue;
+                };
+                let cl = act.client.clone();
+                let sh = Arc::clone(&shared);
+                let nf = Arc::clone(&notify);
+                let tx = self_tx.clone();
+                let att = Arc::clone(&attempted_auto_claims);
+                tokio::spawn(async move {
+                    if refresh_quests_inner(&cl, &sh, &nf).await {
+                        let _ = tx.send(EngineCmd::RediscoverSession);
                     } else {
-                        auto_claim_completed_if_enabled(
-                            &act.client,
-                            &shared,
-                            &ctx,
-                            &mut attempted_auto_claims,
-                        )
-                        .await;
+                        auto_claim_completed_if_enabled(&cl, &sh, &nf, &att).await;
                     }
-                }
+                });
             }
             EngineCmd::ClaimAllReady => {
                 if let Some(ref act) = active {
@@ -493,16 +709,22 @@ async fn engine_loop(
                         })
                         .unwrap_or_default();
                     if unclaimed.is_empty() {
-                        push_log(&shared, &ctx, "CLAIM", "No unclaimed completed quests.", LogLevel::Info);
+                        push_log(
+                            &shared,
+                            &notify,
+                            "CLAIM",
+                            "No unclaimed completed quests.",
+                            LogLevel::Info,
+                        );
                     } else {
                         let client = act.client.clone();
                         let sh = Arc::clone(&shared);
-                        let c = ctx.clone();
+                        let nf = Arc::clone(&notify);
                         tokio::spawn(async move {
                             for uq in unclaimed {
-                                try_claim_quest(&client, &uq, &sh, &c).await;
+                                try_claim_quest(&client, &uq, &sh, &nf).await;
                             }
-                            refresh_quests_inner(&client, &sh, &c).await;
+                            let _ = refresh_quests_inner(&client, &sh, &nf).await;
                         });
                     }
                 }
@@ -516,10 +738,10 @@ async fn engine_loop(
                     if let Some(q) = q_opt {
                         let client = act.client.clone();
                         let sh = Arc::clone(&shared);
-                        let c = ctx.clone();
+                        let nf = Arc::clone(&notify);
                         tokio::spawn(async move {
-                            try_claim_quest(&client, &q, &sh, &c).await;
-                            refresh_quests_inner(&client, &sh, &c).await;
+                            try_claim_quest(&client, &q, &sh, &nf).await;
+                            let _ = refresh_quests_inner(&client, &sh, &nf).await;
                         });
                     }
                 }
@@ -530,7 +752,7 @@ async fn engine_loop(
                         let _ = tx.send(true);
                         push_log(
                             &shared,
-                            &ctx,
+                            &notify,
                             "SKIP",
                             &format!("Skipping quest {quest_id}..."),
                             LogLevel::Warn,
@@ -549,14 +771,20 @@ async fn engine_loop(
                     st.running_batch = false;
                     st.active_quest_ids.clear();
                 }
-                push_log(&shared, &ctx, "STOP", "Stopped active quest runner.", LogLevel::Warn);
+                push_log(
+                    &shared,
+                    &notify,
+                    "STOP",
+                    "Stopped active quest runner.",
+                    LogLevel::Warn,
+                );
             }
             EngineCmd::StartAll | EngineCmd::StartSingle(_) => {
                 let is_running = shared.lock().map(|s| s.running_batch).unwrap_or(false);
                 if is_running {
                     push_log(
                         &shared,
-                        &ctx,
+                        &notify,
                         "QUEUE",
                         "Quest runner is already active.",
                         LogLevel::Warn,
@@ -566,7 +794,7 @@ async fn engine_loop(
                 let Some(ref act) = active else {
                     push_log(
                         &shared,
-                        &ctx,
+                        &notify,
                         "ERROR",
                         "Not authenticated yet.",
                         LogLevel::Error,
@@ -579,8 +807,10 @@ async fn engine_loop(
                     _ => None,
                 };
 
-                // Refresh quests before building queue
-                refresh_quests_inner(&act.client, &shared, &ctx).await;
+                if refresh_quests_inner(&act.client, &shared, &notify).await {
+                    let _ = self_tx.send(EngineCmd::RediscoverSession);
+                    continue;
+                }
 
                 let (quests_snapshot, opts) = {
                     let st = shared.lock().unwrap();
@@ -608,32 +838,20 @@ async fn engine_loop(
 
                 queue.sort_by_key(|q| (q.task_type.execution_priority(), q.seconds_needed));
 
-                // Auto-claim completed quests first when starting all
                 if target_id.is_none() && opts.auto_claim {
-                    let unclaimed: Vec<NormalizedQuest> = shared
-                        .lock()
-                        .map(|st| {
-                            st.quests
-                                .iter()
-                                .filter(|q| {
-                                    q.completed_at.is_some()
-                                        && q.claimed_at.is_none()
-                                        && !q.expired
-                                })
-                                .cloned()
-                                .collect()
-                        })
-                        .unwrap_or_default();
-
-                    for uq in unclaimed {
-                        try_claim_quest(&act.client, &uq, &shared, &ctx).await;
-                    }
+                    auto_claim_completed_if_enabled(
+                        &act.client,
+                        &shared,
+                        &notify,
+                        &attempted_auto_claims,
+                    )
+                    .await;
                 }
 
                 if queue.is_empty() {
                     push_log(
                         &shared,
-                        &ctx,
+                        &notify,
                         "IDLE",
                         "No eligible uncompleted quests in queue.",
                         LogLevel::Info,
@@ -648,18 +866,18 @@ async fn engine_loop(
                 if let Ok(mut st) = shared.lock() {
                     st.running_batch = true;
                 }
-                ctx.request_repaint();
+                notify();
 
                 let client = act.client.clone();
                 let gateway = act.gateway.clone();
                 let sh = Arc::clone(&shared);
-                let c = ctx.clone();
+                let nf = Arc::clone(&notify);
                 let q_cancels = Arc::clone(&quest_cancels);
                 let concurrent = opts.concurrent_mode && target_id.is_none();
 
                 push_log(
                     &sh,
-                    &c,
+                    &nf,
                     "QUEUE",
                     &format!(
                         "Starting {} quest(s) in {} mode...",
@@ -676,11 +894,11 @@ async fn engine_loop(
                             let gw = gateway.clone();
                             let o = opts.clone();
                             let s = Arc::clone(&sh);
-                            let cx = c.clone();
+                            let n = Arc::clone(&nf);
                             let brx = b_rx.clone();
                             let qc = Arc::clone(&q_cancels);
                             async move {
-                                execute_single_quest(cl, gw, q, o, s, cx, brx, qc).await;
+                                execute_single_quest(cl, gw, q, o, s, n, brx, qc).await;
                             }
                         });
                         join_all(futs).await;
@@ -695,7 +913,7 @@ async fn engine_loop(
                                 q,
                                 opts.clone(),
                                 Arc::clone(&sh),
-                                c.clone(),
+                                Arc::clone(&nf),
                                 b_rx.clone(),
                                 Arc::clone(&q_cancels),
                             )
@@ -710,8 +928,8 @@ async fn engine_loop(
                         st.running_batch = false;
                         st.active_quest_ids.clear();
                     }
-                    refresh_quests_inner(&client, &sh, &c).await;
-                    push_log(&sh, &c, "DONE", "Quest queue finished.", LogLevel::Success);
+                    let _ = refresh_quests_inner(&client, &sh, &nf).await;
+                    push_log(&sh, &nf, "DONE", "Quest queue finished.", LogLevel::Success);
                 });
             }
         }
@@ -733,7 +951,7 @@ fn stop_all_tasks(
     }
 }
 
-async fn resolve_build_number(shared: &Arc<Mutex<SharedAppState>>, ctx: &egui::Context) -> u64 {
+async fn resolve_build_number(shared: &Arc<Mutex<SharedAppState>>, notify: &StateNotifier) -> u64 {
     let probe = reqwest::Client::builder()
         .timeout(Duration::from_secs(14))
         .build();
@@ -748,7 +966,7 @@ async fn resolve_build_number(shared: &Arc<Mutex<SharedAppState>>, ctx: &egui::C
     }
     push_log(
         shared,
-        ctx,
+        notify,
         "INIT",
         &format!("Synced Discord client build #{num}"),
         LogLevel::Info,
@@ -758,7 +976,7 @@ async fn resolve_build_number(shared: &Arc<Mutex<SharedAppState>>, ctx: &egui::C
 
 async fn bootstrap_session(
     shared: &Arc<Mutex<SharedAppState>>,
-    ctx: &egui::Context,
+    notify: &StateNotifier,
     self_tx: &mpsc::UnboundedSender<EngineCmd>,
     force_rediscover: bool,
 ) -> Option<ActiveContext> {
@@ -766,14 +984,13 @@ async fn bootstrap_session(
         st.connection = ConnectionState::Connecting;
         st.status_detail = "Connecting...".to_string();
     }
-    ctx.request_repaint();
+    notify();
 
-    // Ensure Discord Desktop settings.json has DevTools enabled cleanly if missing
     let patched = patch_discord_devtools_settings();
     if !patched.is_empty() {
         push_log(
             shared,
-            ctx,
+            notify,
             "SETTINGS",
             &format!(
                 "Enabled DevTools flag in Discord settings.json: {}",
@@ -786,14 +1003,13 @@ async fn bootstrap_session(
         }
     }
 
-    // Sync client build number in the background and update active client if changed
     let sh_build = Arc::clone(shared);
-    let ctx_build = ctx.clone();
+    let nf_build = Arc::clone(notify);
     let tx_build = self_tx.clone();
     tokio::spawn(async move {
         if let Ok(num) = tokio::time::timeout(
             Duration::from_secs(15),
-            resolve_build_number(&sh_build, &ctx_build),
+            resolve_build_number(&sh_build, &nf_build),
         )
         .await
         {
@@ -809,17 +1025,16 @@ async fn bootstrap_session(
         .unwrap_or(DEFAULT_BUILD_NUMBER);
     let super_props = SuperProperties::desktop_default(current_build);
 
-    // 1. Try existing encrypted session.json (without restarting Discord!)
     if !force_rediscover {
         match load_saved_session() {
             Ok(Some(saved)) => {
                 if let Ok(mut st) = shared.lock() {
                     st.connection = ConnectionState::Connecting;
-                    st.status_detail = "Connecting (verifying saved session)...".to_string();
+                    st.status_detail = "Verifying saved session...".to_string();
                     st.user = Some(saved.user.clone());
                     st.token_source = Some(saved.source.clone());
                 }
-                ctx.request_repaint();
+                notify();
 
                 if let Ok(client) = DiscordClient::new(&saved.token, super_props.clone()) {
                     match client.get_current_user().await {
@@ -827,7 +1042,7 @@ async fn bootstrap_session(
                             let _ = save_session(&saved.token, &fresh_user, &saved.source);
                             push_log(
                                 shared,
-                                ctx,
+                                notify,
                                 "SESSION",
                                 &format!(
                                     "Loaded saved session for {} (no Discord restart needed)",
@@ -843,7 +1058,7 @@ async fn bootstrap_session(
                                     &saved.source,
                                     super_props,
                                     shared,
-                                    ctx,
+                                    notify,
                                 )
                                 .await,
                             );
@@ -851,9 +1066,9 @@ async fn bootstrap_session(
                         Err(DiscordApiError::Unauthorized) => {
                             push_log(
                                 shared,
-                                ctx,
+                                notify,
                                 "SESSION",
-                                "Saved token returned 401 Unauthorized; clearing session.json and re-discovering...",
+                                "Saved token returned 401 Unauthorized; re-discovering...",
                                 LogLevel::Warn,
                             );
                             let _ = clear_saved_session();
@@ -861,9 +1076,11 @@ async fn bootstrap_session(
                         Err(e) => {
                             push_log(
                                 shared,
-                                ctx,
+                                notify,
                                 "WARN",
-                                &format!("Could not verify saved session ({e}); retrying discovery..."),
+                                &format!(
+                                    "Could not verify saved session ({e}); retrying discovery..."
+                                ),
                                 LogLevel::Warn,
                             );
                         }
@@ -874,7 +1091,7 @@ async fn bootstrap_session(
             Err(e) => {
                 push_log(
                     shared,
-                    ctx,
+                    notify,
                     "SESSION",
                     &format!("Ignoring unreadable session.json ({e})"),
                     LogLevel::Warn,
@@ -883,17 +1100,16 @@ async fn bootstrap_session(
         }
     }
 
-    // 2. First-run / re-discovery: LevelDB + DPAPI + AES-256-GCM
     if let Ok(mut st) = shared.lock() {
         st.connection = ConnectionState::Connecting;
-        st.status_detail = "Connecting (scanning Discord LevelDB)...".to_string();
+        st.status_detail = "Scanning Discord Desktop LevelDB...".to_string();
         st.discovery_notes.clear();
     }
-    ctx.request_repaint();
+    notify();
 
     let (candidates, notes) = discover_discord_tokens();
     for note in &notes {
-        push_log(shared, ctx, "DISCOVERY", note, LogLevel::Info);
+        push_log(shared, notify, "DISCOVERY", note, LogLevel::Info);
     }
     if let Ok(mut st) = shared.lock() {
         st.discovery_notes = notes;
@@ -905,7 +1121,7 @@ async fn bootstrap_session(
             &cand.source,
             super_props.clone(),
             shared,
-            ctx,
+            notify,
         )
         .await
         {
@@ -917,14 +1133,13 @@ async fn bootstrap_session(
         st.connection = ConnectionState::NeedsLogin;
         st.status_detail = "Not Connected (paste token in Settings)".to_string();
         st.user = None;
-        st.avatar = None;
         st.gateway_connected = false;
     }
     push_log(
         shared,
-        ctx,
+        notify,
         "AUTH",
-        "Auto-discovery found no active token. Log into Discord Desktop and retry, or paste a token in the Settings tab.",
+        "Auto-discovery found no active token. Log into Discord Desktop and retry, or paste a token in Settings.",
         LogLevel::Warn,
     );
     None
@@ -935,7 +1150,7 @@ async fn try_connect_with_token(
     source: &str,
     super_props: SuperProperties,
     shared: &Arc<Mutex<SharedAppState>>,
-    ctx: &egui::Context,
+    notify: &StateNotifier,
 ) -> Option<ActiveContext> {
     let client = DiscordClient::new(token, super_props.clone()).ok()?;
     match client.get_current_user().await {
@@ -943,7 +1158,7 @@ async fn try_connect_with_token(
             if let Err(e) = save_session(token, &user, source) {
                 push_log(
                     shared,
-                    ctx,
+                    notify,
                     "WARN",
                     &format!("Authenticated, but failed to write session.json: {e}"),
                     LogLevel::Warn,
@@ -951,20 +1166,20 @@ async fn try_connect_with_token(
             } else {
                 push_log(
                     shared,
-                    ctx,
+                    notify,
                     "SESSION",
                     &format!("Encrypted session saved via {source}"),
                     LogLevel::Success,
                 );
             }
             Some(
-                finalize_connected(client, token, user, source, super_props, shared, ctx).await,
+                finalize_connected(client, token, user, source, super_props, shared, notify).await,
             )
         }
         Err(DiscordApiError::Unauthorized) => {
             push_log(
                 shared,
-                ctx,
+                notify,
                 "AUTH",
                 &format!("Candidate from {source} rejected (401 Unauthorized)."),
                 LogLevel::Warn,
@@ -974,7 +1189,7 @@ async fn try_connect_with_token(
         Err(e) => {
             push_log(
                 shared,
-                ctx,
+                notify,
                 "ERROR",
                 &format!("Validation failed for {source}: {e}"),
                 LogLevel::Error,
@@ -983,7 +1198,7 @@ async fn try_connect_with_token(
                 st.connection = ConnectionState::Error;
                 st.status_detail = format!("API error: {e}");
             }
-            ctx.request_repaint();
+            notify();
             None
         }
     }
@@ -996,10 +1211,9 @@ async fn finalize_connected(
     source: &str,
     super_props: SuperProperties,
     shared: &Arc<Mutex<SharedAppState>>,
-    ctx: &egui::Context,
+    notify: &StateNotifier,
 ) -> ActiveContext {
     let display = user.display_name();
-    let user_for_avatar = user.clone();
     if let Ok(mut st) = shared.lock() {
         st.connection = ConnectionState::Connected;
         st.status_detail = "Connected".to_string();
@@ -1008,23 +1222,11 @@ async fn finalize_connected(
     }
     push_log(
         shared,
-        ctx,
+        notify,
         "AUTH",
         &format!("Signed in as {display}"),
         LogLevel::Success,
     );
-
-    // Fetch Discord avatar PNG asynchronously for the left sidebar profile card
-    let sh_avatar = Arc::clone(shared);
-    let ctx_avatar = ctx.clone();
-    tokio::spawn(async move {
-        if let Some(px) = fetch_user_avatar(&user_for_avatar).await {
-            if let Ok(mut st) = sh_avatar.lock() {
-                st.avatar = Some(px);
-            }
-            ctx_avatar.request_repaint();
-        }
-    });
 
     let gateway = match GatewayHandle::connect(token, &super_props).await {
         Ok(gw) => {
@@ -1033,7 +1235,7 @@ async fn finalize_connected(
             }
             push_log(
                 shared,
-                ctx,
+                notify,
                 "GW",
                 "Connected to Discord Desktop Gateway",
                 LogLevel::Success,
@@ -1046,7 +1248,7 @@ async fn finalize_connected(
             }
             push_log(
                 shared,
-                ctx,
+                notify,
                 "GW",
                 &format!("Gateway unavailable ({e}); continuing with REST API."),
                 LogLevel::Warn,
@@ -1063,43 +1265,26 @@ async fn finalize_connected(
     }
 }
 
-async fn fetch_user_avatar(user: &UserProfile) -> Option<AvatarPixels> {
-    let url = match user.avatar.as_deref() {
-        Some(hash) if !hash.is_empty() => format!(
-            "https://cdn.discordapp.com/avatars/{}/{hash}.png?size=128",
-            user.id
-        ),
-        _ => {
-            let idx = user.id.parse::<u64>().unwrap_or(0) % 6;
-            format!("https://cdn.discordapp.com/embed/avatars/{idx}.png")
-        }
-    };
-    let http = reqwest::Client::builder()
-        .timeout(Duration::from_secs(8))
-        .build()
-        .ok()?;
-    let bytes = http.get(&url).send().await.ok()?.bytes().await.ok()?;
-    let img = image::load_from_memory(&bytes).ok()?.to_rgba8();
-    let (w, h) = img.dimensions();
-    Some(AvatarPixels {
-        cache_key: url,
-        width: w as usize,
-        height: h as usize,
-        rgba: img.into_raw(),
-    })
-}
-
-/// Refreshes quests from `/quests/@me`. Returns `true` if `401 Unauthorized` occurred
-/// so the engine can automatically clear `session.json` and re-discover a fresh token.
 async fn refresh_quests_inner(
     client: &DiscordClient,
     shared: &Arc<Mutex<SharedAppState>>,
-    ctx: &egui::Context,
+    notify: &StateNotifier,
 ) -> bool {
-    match client.get_quests().await {
+    if let Ok(mut st) = shared.lock() {
+        st.is_refreshing = true;
+    }
+    notify();
+
+    let result = client.get_quests().await;
+
+    if let Ok(mut st) = shared.lock() {
+        st.is_refreshing = false;
+    }
+
+    match result {
         Ok((raw, warnings)) => {
             for w in warnings {
-                push_log(shared, ctx, "WARN", &w, LogLevel::Warn);
+                push_log(shared, notify, "WARN", &w, LogLevel::Warn);
             }
             let now = Utc::now();
             let normalized: Vec<NormalizedQuest> =
@@ -1115,7 +1300,7 @@ async fn refresh_quests_inner(
             }
             push_log(
                 shared,
-                ctx,
+                notify,
                 "QUESTS",
                 &format!("Loaded {count} quest(s) from /quests/@me"),
                 LogLevel::Info,
@@ -1125,7 +1310,7 @@ async fn refresh_quests_inner(
         Err(DiscordApiError::Unauthorized) => {
             push_log(
                 shared,
-                ctx,
+                notify,
                 "AUTH",
                 "Session token expired (401); auto-reauthenticating from Discord Desktop...",
                 LogLevel::Warn,
@@ -1135,7 +1320,7 @@ async fn refresh_quests_inner(
         Err(e) => {
             push_log(
                 shared,
-                ctx,
+                notify,
                 "ERROR",
                 &format!("Failed to fetch quests: {e}"),
                 LogLevel::Error,
@@ -1145,13 +1330,14 @@ async fn refresh_quests_inner(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn execute_single_quest(
     client: DiscordClient,
     gateway: Option<GatewayHandle>,
     mut quest: NormalizedQuest,
     opts: EngineOptions,
     shared: Arc<Mutex<SharedAppState>>,
-    ctx: egui::Context,
+    notify: StateNotifier,
     batch_cancel: watch::Receiver<bool>,
     quest_cancels: Arc<Mutex<HashMap<String, watch::Sender<bool>>>>,
 ) {
@@ -1165,7 +1351,7 @@ async fn execute_single_quest(
         st.live_seconds_done
             .insert(quest.id.clone(), quest.seconds_done);
     }
-    ctx.request_repaint();
+    notify();
 
     let completed = 'run: {
         if is_cancelled(&batch_cancel, &q_rx) {
@@ -1176,7 +1362,7 @@ async fn execute_single_quest(
             if !opts.auto_enroll {
                 push_log(
                     &shared,
-                    &ctx,
+                    &notify,
                     "SKIP",
                     &format!("Skipped unenrolled quest '{}'", quest.name),
                     LogLevel::Warn,
@@ -1185,7 +1371,7 @@ async fn execute_single_quest(
             }
             push_log(
                 &shared,
-                &ctx,
+                &notify,
                 "ENROLL",
                 &format!("Enrolling in '{}'...", quest.name),
                 LogLevel::Info,
@@ -1205,7 +1391,7 @@ async fn execute_single_quest(
                 Err(e) => {
                     push_log(
                         &shared,
-                        &ctx,
+                        &notify,
                         "ERROR",
                         &format!("Enroll failed for '{}': {e}", quest.name),
                         LogLevel::Error,
@@ -1220,7 +1406,7 @@ async fn execute_single_quest(
 
         match quest.task_type {
             TaskType::WatchVideo | TaskType::WatchVideoOnMobile => {
-                run_video_quest(&client, &quest, &shared, &ctx, &batch_cancel, &q_rx).await
+                run_video_quest(&client, &quest, &shared, &notify, &batch_cancel, &q_rx).await
             }
             TaskType::PlayOnDesktop => {
                 run_play_on_desktop(
@@ -1228,7 +1414,7 @@ async fn execute_single_quest(
                     gateway.as_ref(),
                     &quest,
                     &shared,
-                    &ctx,
+                    &notify,
                     &batch_cancel,
                     &q_rx,
                 )
@@ -1240,7 +1426,7 @@ async fn execute_single_quest(
                     gateway.as_ref(),
                     &quest,
                     &shared,
-                    &ctx,
+                    &notify,
                     &batch_cancel,
                     &q_rx,
                 )
@@ -1252,7 +1438,7 @@ async fn execute_single_quest(
                     gateway.as_ref(),
                     &quest,
                     &shared,
-                    &ctx,
+                    &notify,
                     &batch_cancel,
                     &q_rx,
                 )
@@ -1264,7 +1450,7 @@ async fn execute_single_quest(
 
     if completed && opts.auto_claim && !is_cancelled(&batch_cancel, &q_rx) {
         if !sleep_or_cancel(Duration::from_millis(1400), &batch_cancel, &q_rx).await {
-            try_claim_quest(&client, &quest, &shared, &ctx).await;
+            try_claim_quest(&client, &quest, &shared, &notify).await;
         }
     }
 
@@ -1274,14 +1460,14 @@ async fn execute_single_quest(
     if let Ok(mut map) = quest_cancels.lock() {
         map.remove(&quest.id);
     }
-    ctx.request_repaint();
+    notify();
 }
 
 async fn run_video_quest(
     client: &DiscordClient,
     quest: &NormalizedQuest,
     shared: &Arc<Mutex<SharedAppState>>,
-    ctx: &egui::Context,
+    notify: &StateNotifier,
     batch_cancel: &watch::Receiver<bool>,
     q_cancel: &watch::Receiver<bool>,
 ) -> bool {
@@ -1296,7 +1482,7 @@ async fn run_video_quest(
 
     push_log(
         shared,
-        ctx,
+        notify,
         "WATCH",
         &format!("Running video quest '{}' ({needed}s)", quest.name),
         LogLevel::Info,
@@ -1321,7 +1507,7 @@ async fn run_video_quest(
                         .map(|v| (v.floor() as u64).max(next_ts))
                         .unwrap_or(next_ts)
                         .min(needed);
-                    update_quest_live_progress(shared, ctx, &quest.id, done);
+                    update_quest_live_progress(shared, notify, &quest.id, done);
                     completed = is_done;
                     if completed || done >= needed {
                         break;
@@ -1330,7 +1516,7 @@ async fn run_video_quest(
                 Err(DiscordApiError::RateLimited { retry_after }) => {
                     push_log(
                         shared,
-                        ctx,
+                        notify,
                         "WAIT",
                         &format!(
                             "Rate limited on '{}', waiting {retry_after:.1}s before resuming...",
@@ -1352,7 +1538,7 @@ async fn run_video_quest(
                 Err(e) => {
                     push_log(
                         shared,
-                        ctx,
+                        notify,
                         "ERROR",
                         &format!("Video progress error on '{}': {e}", quest.name),
                         LogLevel::Error,
@@ -1388,10 +1574,10 @@ async fn run_video_quest(
     }
 
     if completed {
-        update_quest_live_progress(shared, ctx, &quest.id, needed);
+        update_quest_live_progress(shared, notify, &quest.id, needed);
         push_log(
             shared,
-            ctx,
+            notify,
             "DONE",
             &format!("Completed video quest '{}'", quest.name),
             LogLevel::Success,
@@ -1405,14 +1591,14 @@ async fn run_play_on_desktop(
     gateway: Option<&GatewayHandle>,
     quest: &NormalizedQuest,
     shared: &Arc<Mutex<SharedAppState>>,
-    ctx: &egui::Context,
+    notify: &StateNotifier,
     batch_cancel: &watch::Receiver<bool>,
     q_cancel: &watch::Receiver<bool>,
 ) -> bool {
     let Some(ref app_id) = quest.application_id else {
         push_log(
             shared,
-            ctx,
+            notify,
             "ERROR",
             &format!("Missing application_id for '{}'", quest.name),
             LogLevel::Error,
@@ -1439,7 +1625,7 @@ async fn run_play_on_desktop(
         gw.set_game_presence(app_id, &app_name);
         push_log(
             shared,
-            ctx,
+            notify,
             "GAME",
             &format!("Gateway presence set: Playing {app_name} ({app_id})"),
             LogLevel::Info,
@@ -1454,7 +1640,7 @@ async fn run_play_on_desktop(
         executable_path,
         "GAME",
         shared,
-        ctx,
+        notify,
         batch_cancel,
         q_cancel,
     )
@@ -1471,7 +1657,7 @@ async fn run_play_activity(
     gateway: Option<&GatewayHandle>,
     quest: &NormalizedQuest,
     shared: &Arc<Mutex<SharedAppState>>,
-    ctx: &egui::Context,
+    notify: &StateNotifier,
     batch_cancel: &watch::Receiver<bool>,
     q_cancel: &watch::Receiver<bool>,
 ) -> bool {
@@ -1486,7 +1672,7 @@ async fn run_play_activity(
     let Some(cid) = channel_id else {
         push_log(
             shared,
-            ctx,
+            notify,
             "ERROR",
             &format!("No DM or voice channel available for '{}'", quest.name),
             LogLevel::Error,
@@ -1497,7 +1683,7 @@ async fn run_play_activity(
     let stream_key = format!("call:{cid}:1");
     push_log(
         shared,
-        ctx,
+        notify,
         "ACTIVITY",
         &format!("Starting Activity heartbeats for '{}' ({stream_key})", quest.name),
         LogLevel::Info,
@@ -1511,7 +1697,7 @@ async fn run_play_activity(
         None,
         "ACTIVITY",
         shared,
-        ctx,
+        notify,
         batch_cancel,
         q_cancel,
     )
@@ -1523,7 +1709,7 @@ async fn run_stream_on_desktop(
     gateway: Option<&GatewayHandle>,
     quest: &NormalizedQuest,
     shared: &Arc<Mutex<SharedAppState>>,
-    ctx: &egui::Context,
+    notify: &StateNotifier,
     batch_cancel: &watch::Receiver<bool>,
     q_cancel: &watch::Receiver<bool>,
 ) -> bool {
@@ -1536,7 +1722,7 @@ async fn run_stream_on_desktop(
         if let Some(gw) = gateway {
             push_log(
                 shared,
-                ctx,
+                notify,
                 "STREAM",
                 &format!(
                     "Waiting for voice channel activity for '{}' (join any VC in Discord)...",
@@ -1556,7 +1742,7 @@ async fn run_stream_on_desktop(
         } else {
             push_log(
                 shared,
-                ctx,
+                notify,
                 "SKIP",
                 &format!("Stream quest '{}' skipped (Gateway offline).", quest.name),
                 LogLevel::Warn,
@@ -1571,7 +1757,7 @@ async fn run_stream_on_desktop(
 
     push_log(
         shared,
-        ctx,
+        notify,
         "STREAM",
         &format!("Streaming quest '{}' ({sk})", quest.name),
         LogLevel::Info,
@@ -1585,7 +1771,7 @@ async fn run_stream_on_desktop(
         None,
         "STREAM",
         shared,
-        ctx,
+        notify,
         batch_cancel,
         q_cancel,
     )
@@ -1601,7 +1787,7 @@ async fn run_heartbeat_loop(
     executable_path: Option<String>,
     tag: &str,
     shared: &Arc<Mutex<SharedAppState>>,
-    ctx: &egui::Context,
+    notify: &StateNotifier,
     batch_cancel: &watch::Receiver<bool>,
     q_cancel: &watch::Receiver<bool>,
 ) -> bool {
@@ -1628,10 +1814,10 @@ async fn run_heartbeat_loop(
                 if let Some(v) = val {
                     confirmed_done = (v.floor().max(0.0) as u64).min(needed);
                 }
-                update_quest_live_progress(shared, ctx, &quest.id, confirmed_done);
+                update_quest_live_progress(shared, notify, &quest.id, confirmed_done);
                 push_log(
                     shared,
-                    ctx,
+                    notify,
                     tag,
                     &format!("{}: {confirmed_done}s / {needed}s", quest.name),
                     LogLevel::Info,
@@ -1645,10 +1831,10 @@ async fn run_heartbeat_loop(
                         executable_path: executable_path.clone(),
                     };
                     let _ = client.send_heartbeat(&quest.id, &term).await;
-                    update_quest_live_progress(shared, ctx, &quest.id, needed);
+                    update_quest_live_progress(shared, notify, &quest.id, needed);
                     push_log(
                         shared,
-                        ctx,
+                        notify,
                         "DONE",
                         &format!("Completed '{}'", quest.name),
                         LogLevel::Success,
@@ -1659,7 +1845,7 @@ async fn run_heartbeat_loop(
             Err(DiscordApiError::RateLimited { retry_after }) => {
                 push_log(
                     shared,
-                    ctx,
+                    notify,
                     "WAIT",
                     &format!(
                         "{tag} rate-limited on '{}'; waiting {retry_after:.1}s before resuming...",
@@ -1682,7 +1868,7 @@ async fn run_heartbeat_loop(
                 errors += 1;
                 push_log(
                     shared,
-                    ctx,
+                    notify,
                     "WARN",
                     &format!("{tag} heartbeat error ({errors}/5) on '{}': {e}", quest.name),
                     LogLevel::Warn,
@@ -1690,7 +1876,7 @@ async fn run_heartbeat_loop(
                 if errors >= 5 {
                     push_log(
                         shared,
-                        ctx,
+                        notify,
                         "ERROR",
                         &format!("Aborted '{}' after 5 heartbeat errors.", quest.name),
                         LogLevel::Error,
@@ -1700,7 +1886,6 @@ async fn run_heartbeat_loop(
             }
         }
 
-        // Smooth 1s countdown interpolation between 20s heartbeats
         let cap = confirmed_done
             .saturating_add(HEARTBEAT_INTERVAL_SECS)
             .min(needed.saturating_sub(1));
@@ -1709,7 +1894,7 @@ async fn run_heartbeat_loop(
                 return false;
             }
             let interp = confirmed_done.saturating_add(tick).min(cap);
-            update_quest_live_progress(shared, ctx, &quest.id, interp);
+            update_quest_live_progress(shared, notify, &quest.id, interp);
         }
     }
 }
@@ -1717,9 +1902,10 @@ async fn run_heartbeat_loop(
 async fn auto_claim_completed_if_enabled(
     client: &DiscordClient,
     shared: &Arc<Mutex<SharedAppState>>,
-    ctx: &egui::Context,
-    attempted: &mut HashSet<String>,
+    notify: &StateNotifier,
+    attempted: &Arc<tokio::sync::Mutex<HashSet<String>>>,
 ) {
+    let mut att = attempted.lock().await;
     let (auto_claim, to_claim): (bool, Vec<NormalizedQuest>) = match shared.lock() {
         Ok(st) => {
             if !st.options.auto_claim {
@@ -1732,7 +1918,7 @@ async fn auto_claim_completed_if_enabled(
                         q.completed_at.is_some()
                             && q.claimed_at.is_none()
                             && !q.expired
-                            && !attempted.contains(&q.id)
+                            && !att.contains(&q.id)
                     })
                     .cloned()
                     .collect();
@@ -1748,14 +1934,15 @@ async fn auto_claim_completed_if_enabled(
 
     let mut any_claimed = false;
     for q in to_claim {
-        attempted.insert(q.id.clone());
-        if try_claim_quest(client, &q, shared, ctx).await {
+        att.insert(q.id.clone());
+        if try_claim_quest(client, &q, shared, notify).await {
             any_claimed = true;
         }
     }
+    drop(att);
 
     if any_claimed {
-        let _ = refresh_quests_inner(client, shared, ctx).await;
+        let _ = refresh_quests_inner(client, shared, notify).await;
     }
 }
 
@@ -1763,11 +1950,11 @@ async fn try_claim_quest(
     client: &DiscordClient,
     quest: &NormalizedQuest,
     shared: &Arc<Mutex<SharedAppState>>,
-    ctx: &egui::Context,
+    notify: &StateNotifier,
 ) -> bool {
     push_log(
         shared,
-        ctx,
+        notify,
         "CLAIM",
         &format!("Claiming '{}' for '{}'...", quest.reward_name, quest.name),
         LogLevel::Info,
@@ -1787,7 +1974,7 @@ async fn try_claim_quest(
             }
             push_log(
                 shared,
-                ctx,
+                notify,
                 "CLAIMED",
                 &format!("Claimed '{}'!", quest.reward_name),
                 LogLevel::Success,
@@ -1800,10 +1987,10 @@ async fn try_claim_quest(
             }
             push_log(
                 shared,
-                ctx,
+                notify,
                 "MANUAL",
                 &format!(
-                    "Verification/CAPTCHA required to claim '{}'. Click 'Claim in Discord' on the quest card.",
+                    "Verification/CAPTCHA required to claim '{}'. Click 'Claim in Discord' on the card.",
                     quest.name
                 ),
                 LogLevel::Warn,
@@ -1821,7 +2008,7 @@ async fn try_claim_quest(
             };
             push_log(
                 shared,
-                ctx,
+                notify,
                 "WARN",
                 &format!("Auto-claim failed for '{}': {e} ({hint})", quest.name),
                 LogLevel::Warn,
@@ -1833,7 +2020,7 @@ async fn try_claim_quest(
 
 fn update_quest_live_progress(
     shared: &Arc<Mutex<SharedAppState>>,
-    ctx: &egui::Context,
+    notify: &StateNotifier,
     quest_id: &str,
     seconds_done: u64,
 ) {
@@ -1841,12 +2028,12 @@ fn update_quest_live_progress(
         st.live_seconds_done
             .insert(quest_id.to_string(), seconds_done);
     }
-    ctx.request_repaint();
+    notify();
 }
 
 fn push_log(
     shared: &Arc<Mutex<SharedAppState>>,
-    ctx: &egui::Context,
+    notify: &StateNotifier,
     tag: &str,
     message: &str,
     level: LogLevel,
@@ -1862,7 +2049,7 @@ fn push_log(
             level,
         });
     }
-    ctx.request_repaint();
+    notify();
 }
 
 fn is_cancelled(a: &watch::Receiver<bool>, b: &watch::Receiver<bool>) -> bool {

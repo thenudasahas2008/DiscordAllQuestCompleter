@@ -483,10 +483,6 @@ impl NormalizedQuest {
         ((done as f64 / self.seconds_needed as f64) * 100.0).clamp(0.0, 100.0)
     }
 
-    pub fn progress_fraction(&self, override_done: Option<u64>) -> f32 {
-        (self.progress_percent_with(override_done) as f32 / 100.0).clamp(0.0, 1.0)
-    }
-
     #[cfg(test)]
     pub fn progress_percent(&self) -> f64 {
         self.progress_percent_with(None)

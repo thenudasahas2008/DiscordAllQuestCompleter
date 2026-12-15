@@ -1,6 +1,6 @@
 # Discord Quest Studio (Rust Desktop App)
 
-A standalone, dark-themed native Windows Desktop Application written in **Rust** (`eframe` / `egui`) that automatically extracts your active Discord Desktop session, tracks active **Discord Quests**, and completes eligible quests in the background—without killing or restarting Discord, relying on `--remote-debugging-port=9222`, or injecting JavaScript.
+A standalone, dark-themed native Windows Desktop Application written in **Rust** (`tao` + `wry` WebView2 Glassmorphism UI) that automatically extracts your active Discord Desktop session, tracks active **Discord Quests**, and completes eligible quests in the background—without killing or restarting Discord, relying on `--remote-debugging-port=9222`, or injecting JavaScript.
 
 ---
 
@@ -16,8 +16,8 @@ A standalone, dark-themed native Windows Desktop Application written in **Rust**
    - Stores the validated token (encrypted via Windows DPAPI `CryptProtectData`) and cached profile in `%LocalAppData%\DiscordQuestCompleter\session.json`, plus UI preferences in `config.json`.
    - Subsequent launches—including after PC reboots—load `session.json` immediately and verify silently without restarting Discord. Automatically re-discovers on `401 Unauthorized` and waits/resumes on `429` rate limits.
 
-3. **Modern Midnight Violet UI/UX (`discord-quest-completer.exe` v4.0.0):**
-   - **6 Switchable Themes with Live Color Swatches:** **Midnight Violet** (default), **Obsidian**, **Emerald Carbon**, **Arctic Frost**, **Crimson Pulse**, and **Amber Dusk** (persisted in `config.json`).
+3. **Modern Glassmorphism UI/UX (`discord-quest-completer.exe` v4.0.0):**
+   - **Frameless Custom Titlebar & 6 Themes:** **Midnight Violet** (default), **Obsidian Blurple**, **Emerald Cyber**, **Arctic Aurora**, **Crimson Phantom**, and **Royal Gold** (persisted in `config.json`).
    - **Left Sidebar Profile Card:** Displays your real Discord avatar, Display Name, `@username`, User ID, `Connecting` → `Connected` status badge, and Gateway status (`GW Live` / `REST`).
    - **Quest Dashboard:** Hero Active Quest Banner, 4 KPI summary cards, filter tabs (`Active & Ready`, `Ready to Claim`, `Claimed`, `Expired`, `All`), search, `Grid` / `List` view switcher, animated progress bars, percentages, and remaining time countdowns.
    - **Auto-Claim & GitHub Auto-Updater:** Automatically claims completed rewards (with `Claim All Ready` and one-click `Claim in Discord` fallback for CAPTCHA/Orbs), supports `Auto-Start on Launch`, and checks GitHub Releases (`thenudasahas2008/DiscordAllQuestCompleter`) for newer versions (`> v4.0.0`) with one-click in-app **Download & Update**.
@@ -47,8 +47,8 @@ Double-click `discord-quest-completer.exe` to launch.
 ├── Cargo.toml
 ├── README.md
 └── src/
-    ├── main.rs              # Windows GUI entrypoint (eframe + Tokio runtime ownership)
-    ├── app.rs               # Dark-themed egui UI, 6 themes, KPI cards, Grid/List quest cards, Settings & Logs
+    ├── main.rs              # Windows GUI entrypoint (tao + wry WebView2 + custom brand icon)
+    ├── ui/index.html        # Embedded Glassmorphism HTML/CSS/JS frontend (6 themes, Grid/List, Settings, Logs)
     ├── engine.rs            # Async quest runner (sequential/concurrent), 401/429 recovery, auto-claim & updater
     ├── session.rs           # DPAPI, Snappy LevelDB SSTable extractor, settings.json, session.json & config.json
     ├── updater.rs           # GitHub Releases update checker (redirect/Atom/API) & Windows self-updater

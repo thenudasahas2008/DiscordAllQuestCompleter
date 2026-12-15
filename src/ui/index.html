@@ -1,0 +1,1609 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Discord Quest Studio</title>
+<style>
+  :root {
+    --bg-root: #090712;
+    --bg-sidebar: #0e0a1c;
+    --bg-panel: rgba(23, 17, 42, 0.86);
+    --bg-card: rgba(30, 23, 54, 0.90);
+    --bg-elevated: rgba(44, 34, 77, 0.72);
+    --border: rgba(139, 92, 246, 0.22);
+    --border-strong: rgba(139, 92, 246, 0.45);
+    --accent: #8b5cf6;
+    --accent2: #ec4899;
+    --accent-glow: rgba(139, 92, 246, 0.28);
+    --text: #f3f6ff;
+    --muted: #94a3c4;
+    --green: #22c55e;
+    --cyan: #38bdf8;
+    --amber: #f59e0b;
+    --red: #ef4444;
+  }
+
+  * {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+    user-select: none;
+  }
+
+  html, body {
+    height: 100%;
+    background: var(--bg-root);
+    color: var(--text);
+    font-family: 'Segoe UI Variable', 'Segoe UI', system-ui, -apple-system, sans-serif;
+    font-size: 13px;
+    overflow: hidden;
+  }
+
+  body::before {
+    content: "";
+    position: fixed;
+    inset: 0;
+    background:
+      radial-gradient(620px circle at 12% 10%, var(--accent-glow), transparent 60%),
+      radial-gradient(520px circle at 90% 85%, color-mix(in srgb, var(--accent2) 18%, transparent), transparent 62%);
+    pointer-events: none;
+    z-index: 0;
+  }
+
+  .app-shell {
+    position: relative;
+    z-index: 1;
+    display: flex;
+    flex-direction: column;
+    height: 100vh;
+    border: 1px solid var(--border);
+  }
+
+  /* Custom Titlebar */
+  .titlebar {
+    height: 38px;
+    flex-shrink: 0;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0 8px 0 14px;
+    background: rgba(10, 8, 20, 0.75);
+    backdrop-filter: blur(12px);
+    border-bottom: 1px solid var(--border);
+  }
+
+  .titlebar-left {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    pointer-events: none;
+  }
+
+  .titlebar-dot {
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+    background: linear-gradient(135deg, var(--accent), var(--accent2));
+    box-shadow: 0 0 10px var(--accent);
+  }
+
+  .titlebar-title {
+    font-size: 12px;
+    font-weight: 600;
+    letter-spacing: 0.2px;
+    color: var(--text);
+  }
+
+  .titlebar-ver {
+    font-size: 10.5px;
+    padding: 1px 7px;
+    border-radius: 999px;
+    background: var(--bg-elevated);
+    border: 1px solid var(--border);
+    color: var(--muted);
+    font-weight: 600;
+  }
+
+  .win-controls {
+    display: flex;
+    gap: 4px;
+  }
+
+  .win-btn {
+    width: 32px;
+    height: 26px;
+    border: none;
+    background: transparent;
+    color: var(--muted);
+    border-radius: 6px;
+    cursor: pointer;
+    display: grid;
+    place-items: center;
+    transition: background 0.15s, color 0.15s;
+  }
+
+  .win-btn:hover {
+    background: var(--bg-elevated);
+    color: var(--text);
+  }
+
+  .win-btn.close:hover {
+    background: rgba(239, 68, 68, 0.85);
+    color: #fff;
+  }
+
+  /* Main Body Layout */
+  .workspace {
+    flex: 1;
+    display: flex;
+    min-height: 0;
+  }
+
+  /* Sidebar */
+  .sidebar {
+    width: 248px;
+    flex-shrink: 0;
+    background: var(--bg-sidebar);
+    border-right: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    padding: 16px 14px;
+    gap: 14px;
+  }
+
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 11px;
+    padding: 2px 4px;
+  }
+
+  .brand-logo {
+    width: 40px;
+    height: 40px;
+    border-radius: 12px;
+    background: linear-gradient(135deg, var(--accent), var(--accent2));
+    display: grid;
+    place-items: center;
+    box-shadow: 0 6px 20px var(--accent-glow);
+    flex-shrink: 0;
+  }
+
+  .brand-name {
+    font-size: 15.5px;
+    font-weight: 700;
+    letter-spacing: -0.2px;
+  }
+
+  .brand-sub {
+    font-size: 11px;
+    color: var(--muted);
+  }
+
+  .profile-card {
+    background: var(--bg-panel);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .status-pills {
+    display: flex;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+
+  .pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 3px 8px;
+    border-radius: 999px;
+    font-size: 10.5px;
+    font-weight: 700;
+    letter-spacing: 0.2px;
+    background: var(--bg-elevated);
+    color: var(--muted);
+    white-space: nowrap;
+  }
+
+  .pill.green { background: rgba(34, 197, 94, 0.14); color: #4ade80; }
+  .pill.amber { background: rgba(245, 158, 11, 0.15); color: #fbbf24; }
+  .pill.red { background: rgba(239, 68, 68, 0.16); color: #f87171; }
+  .pill.cyan { background: rgba(56, 189, 248, 0.15); color: #38bdf8; }
+  .pill.accent { background: color-mix(in srgb, var(--accent) 22%, transparent); color: #e9d5ff; }
+  .pill.pink { background: color-mix(in srgb, var(--accent2) 18%, transparent); color: #f9a8d4; }
+
+  .dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: currentColor;
+  }
+
+  .profile-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+
+  .avatar-wrap {
+    position: relative;
+    width: 40px;
+    height: 40px;
+    flex-shrink: 0;
+  }
+
+  .avatar-img {
+    width: 40px;
+    height: 40px;
+    border-radius: 50%;
+    object-fit: cover;
+    border: 2px solid var(--accent);
+    background: var(--bg-card);
+  }
+
+  .avatar-ring {
+    position: absolute;
+    right: -1px;
+    bottom: -1px;
+    width: 12px;
+    height: 12px;
+    border-radius: 50%;
+    background: var(--green);
+    border: 2px solid var(--bg-sidebar);
+  }
+
+  .profile-meta {
+    min-width: 0;
+  }
+
+  .profile-name {
+    font-size: 13.5px;
+    font-weight: 700;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .profile-handle {
+    font-size: 11.5px;
+    color: var(--muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .profile-id {
+    font-size: 10px;
+    color: var(--muted);
+    opacity: 0.78;
+    font-family: ui-monospace, Consolas, monospace;
+  }
+
+  /* Sidebar Nav */
+  .nav-list {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .nav-btn {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 10px 12px;
+    border-radius: 10px;
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--muted);
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: all 0.16s ease;
+  }
+
+  .nav-btn:hover {
+    background: var(--bg-panel);
+    color: var(--text);
+  }
+
+  .nav-btn.active {
+    background: linear-gradient(135deg, color-mix(in srgb, var(--accent) 26%, transparent), color-mix(in srgb, var(--accent2) 14%, transparent));
+    border-color: var(--border-strong);
+    color: var(--text);
+    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.25);
+  }
+
+  .nav-left {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+
+  .nav-badge {
+    padding: 2px 7px;
+    border-radius: 999px;
+    font-size: 10.5px;
+    font-weight: 700;
+    background: var(--bg-elevated);
+    color: var(--text);
+  }
+
+  .nav-badge.new {
+    background: var(--green);
+    color: #052e16;
+  }
+
+  .sidebar-footer {
+    margin-top: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  /* Buttons */
+  .btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 7px;
+    padding: 8px 14px;
+    border-radius: 9px;
+    border: 1px solid var(--border);
+    background: var(--bg-card);
+    color: var(--text);
+    font-family: inherit;
+    font-size: 12.5px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: transform 0.12s ease, filter 0.15s ease, border-color 0.15s ease, background 0.15s ease;
+    white-space: nowrap;
+  }
+
+  .btn:hover:not(:disabled) {
+    filter: brightness(1.12);
+    border-color: var(--border-strong);
+  }
+
+  .btn:active:not(:disabled) {
+    transform: scale(0.98);
+  }
+
+  .btn:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+
+  .btn-primary {
+    border: none;
+    background: linear-gradient(135deg, var(--accent), var(--accent2));
+    color: #fff;
+    box-shadow: 0 6px 20px var(--accent-glow);
+  }
+
+  .btn-green {
+    border: none;
+    background: linear-gradient(135deg, #16a34a, #22c55e);
+    color: #fff;
+  }
+
+  .btn-amber {
+    border: none;
+    background: linear-gradient(135deg, #d97706, #f59e0b);
+    color: #fff;
+  }
+
+  .btn-red {
+    border: none;
+    background: linear-gradient(135deg, #dc2626, #ef4444);
+    color: #fff;
+  }
+
+  .btn-sm {
+    padding: 5px 11px;
+    font-size: 11.5px;
+    border-radius: 7px;
+  }
+
+  .btn-full {
+    width: 100%;
+    padding: 10px 14px;
+  }
+
+  @keyframes spin {
+    to { transform: rotate(360deg); }
+  }
+  .spin {
+    animation: spin 0.9s linear infinite;
+  }
+
+  /* Main Panel */
+  .main-col {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+  }
+
+  .topbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 14px 22px;
+    border-bottom: 1px solid var(--border);
+    background: rgba(12, 9, 22, 0.55);
+    gap: 12px;
+  }
+
+  .topbar-title {
+    font-size: 19px;
+    font-weight: 700;
+    letter-spacing: -0.3px;
+  }
+
+  .topbar-sub {
+    font-size: 11.5px;
+    color: var(--muted);
+    margin-top: 2px;
+  }
+
+  .topbar-actions {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+  }
+
+  .content {
+    flex: 1;
+    overflow-y: auto;
+    padding: 18px 22px;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+
+  /* Custom Scrollbars */
+  ::-webkit-scrollbar { width: 7px; height: 7px; }
+  ::-webkit-scrollbar-track { background: transparent; }
+  ::-webkit-scrollbar-thumb { background: rgba(148, 163, 196, 0.22); border-radius: 999px; }
+  ::-webkit-scrollbar-thumb:hover { background: rgba(148, 163, 196, 0.4); }
+
+  /* Update Banner */
+  .update-banner {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 10px 14px;
+    border-radius: 12px;
+    background: rgba(34, 197, 94, 0.12);
+    border: 1px solid rgba(34, 197, 94, 0.45);
+  }
+
+  /* Hero Active Quest Banner */
+  .hero-card {
+    background: linear-gradient(135deg, color-mix(in srgb, var(--accent) 16%, var(--bg-panel)), var(--bg-card));
+    border: 1px solid var(--border-strong);
+    border-radius: 14px;
+    padding: 16px 18px;
+    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.35), 0 0 24px var(--accent-glow);
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .hero-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }
+
+  .hero-badges {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+
+  .hero-title {
+    font-size: 16.5px;
+    font-weight: 700;
+  }
+
+  .hero-progress-row {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+  }
+
+  .progress-track {
+    flex: 1;
+    height: 10px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.08);
+    overflow: hidden;
+    position: relative;
+  }
+
+  .progress-track.sm {
+    height: 8px;
+  }
+
+  .progress-fill {
+    height: 100%;
+    border-radius: 999px;
+    background: linear-gradient(90deg, var(--accent), var(--accent2));
+    transition: width 0.35s ease;
+    position: relative;
+  }
+
+  .progress-fill.done {
+    background: linear-gradient(90deg, #16a34a, #4ade80);
+  }
+
+  .progress-fill.active::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(90deg, transparent, rgba(255,255,255,0.28), transparent);
+    animation: shimmer 1.6s infinite;
+  }
+
+  @keyframes shimmer {
+    0% { transform: translateX(-100%); }
+    100% { transform: translateX(100%); }
+  }
+
+  /* KPI Grid */
+  .kpi-grid {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 12px;
+  }
+
+  .kpi-card {
+    background: var(--bg-panel);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 13px 15px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  .kpi-label {
+    font-size: 10.5px;
+    font-weight: 700;
+    color: var(--muted);
+    letter-spacing: 0.6px;
+  }
+
+  .kpi-val {
+    font-size: 22px;
+    font-weight: 800;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .kpi-sub {
+    font-size: 11px;
+    color: var(--muted);
+  }
+
+  /* Command / Filter Bar */
+  .toolbar {
+    background: var(--bg-panel);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 11px 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .toolbar-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+
+  .filter-tabs {
+    display: flex;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+
+  .tab-chip {
+    padding: 5px 11px;
+    border-radius: 8px;
+    border: 1px solid var(--border);
+    background: var(--bg-card);
+    color: var(--muted);
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: all 0.14s ease;
+  }
+
+  .tab-chip:hover { color: var(--text); border-color: var(--border-strong); }
+  .tab-chip.active {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: #fff;
+  }
+
+  .search-group {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+  }
+
+  .input {
+    background: rgba(10, 8, 20, 0.65);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 6px 11px;
+    color: var(--text);
+    font-family: inherit;
+    font-size: 12.5px;
+    outline: none;
+    user-select: text;
+    transition: border-color 0.15s;
+  }
+
+  .input:focus {
+    border-color: var(--accent);
+  }
+
+  .toggles-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+    padding-top: 8px;
+    border-top: 1px solid rgba(255, 255, 255, 0.06);
+  }
+
+  .inline-checks {
+    display: flex;
+    gap: 16px;
+    flex-wrap: wrap;
+    align-items: center;
+  }
+
+  .check-label {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    cursor: pointer;
+    font-size: 12px;
+    color: var(--text);
+    font-weight: 500;
+  }
+
+  .check-label input {
+    accent-color: var(--accent);
+    width: 14px;
+    height: 14px;
+    cursor: pointer;
+  }
+
+  /* Quest Cards Grid / List */
+  .quests-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+  }
+
+  .quests-grid.list {
+    grid-template-columns: 1fr;
+  }
+
+  @media (max-width: 820px) {
+    .quests-grid { grid-template-columns: 1fr; }
+    .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  }
+
+  .quest-card {
+    background: var(--bg-card);
+    border: 1px solid var(--border);
+    border-radius: 13px;
+    padding: 14px 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    transition: transform 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
+  }
+
+  .quest-card:hover {
+    transform: translateY(-2px);
+    border-color: var(--border-strong);
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
+  }
+
+  .quest-card.running {
+    border-color: var(--accent);
+    box-shadow: 0 0 22px var(--accent-glow);
+  }
+
+  .quest-header {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 10px;
+  }
+
+  .quest-title-wrap {
+    min-width: 0;
+  }
+
+  .quest-title {
+    font-size: 14.5px;
+    font-weight: 700;
+    color: var(--text);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .quest-app {
+    font-size: 11.5px;
+    color: var(--muted);
+    margin-top: 2px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .quest-chips {
+    display: flex;
+    gap: 6px;
+    flex-wrap: wrap;
+    align-items: center;
+  }
+
+  .quest-footer {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    margin-top: auto;
+  }
+
+  .quest-stats {
+    font-size: 11.5px;
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* Empty / Onboarding */
+  .empty-box {
+    margin: auto;
+    max-width: 520px;
+    background: var(--bg-card);
+    border: 1px solid var(--border);
+    border-radius: 16px;
+    padding: 26px;
+    text-align: center;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    align-items: center;
+  }
+
+  .notes-box {
+    width: 100%;
+    text-align: left;
+    background: var(--bg-panel);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 10px 12px;
+    font-size: 11.5px;
+    color: var(--muted);
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  /* Settings Cards */
+  .settings-card {
+    background: var(--bg-card);
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    padding: 18px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+
+  .settings-title {
+    font-size: 15.5px;
+    font-weight: 700;
+  }
+
+  .settings-sub {
+    font-size: 12px;
+    color: var(--muted);
+  }
+
+  .themes-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 10px;
+  }
+
+  .theme-card {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 11px 12px;
+    border-radius: 10px;
+    border: 1px solid var(--border);
+    background: var(--bg-panel);
+    color: var(--text);
+    cursor: pointer;
+    font-family: inherit;
+    font-size: 12.5px;
+    font-weight: 600;
+    transition: all 0.15s ease;
+  }
+
+  .theme-card:hover { border-color: var(--border-strong); transform: translateY(-1px); }
+  .theme-card.selected {
+    border-color: var(--accent);
+    box-shadow: 0 0 16px var(--accent-glow);
+  }
+
+  .swatch {
+    width: 22px;
+    height: 22px;
+    border-radius: 7px;
+    flex-shrink: 0;
+  }
+
+  .setting-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 8px 0;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+  }
+  .setting-row:last-child { border-bottom: none; }
+
+  /* Switch */
+  .switch {
+    position: relative;
+    width: 42px;
+    height: 23px;
+    flex-shrink: 0;
+  }
+  .switch input { opacity: 0; width: 0; height: 0; }
+  .slider {
+    position: absolute;
+    inset: 0;
+    border-radius: 999px;
+    background: rgba(148, 163, 196, 0.25);
+    cursor: pointer;
+    transition: background 0.2s;
+  }
+  .slider::before {
+    content: "";
+    position: absolute;
+    width: 17px;
+    height: 17px;
+    left: 3px;
+    top: 3px;
+    border-radius: 50%;
+    background: #fff;
+    transition: transform 0.2s;
+  }
+  .switch input:checked + .slider { background: var(--accent); }
+  .switch input:checked + .slider::before { transform: translateX(19px); }
+
+  /* Logs Console */
+  .logs-panel {
+    flex: 1;
+    background: rgba(8, 6, 15, 0.85);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 12px 14px;
+    overflow-y: auto;
+    font-family: ui-monospace, Consolas, monospace;
+    font-size: 11.5px;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    user-select: text;
+  }
+
+  .log-line {
+    display: flex;
+    gap: 8px;
+    line-height: 1.45;
+    word-break: break-word;
+  }
+
+  .log-ts { color: var(--muted); flex-shrink: 0; }
+  .log-tag { font-weight: 700; flex-shrink: 0; }
+  .log-tag.info { color: var(--cyan); }
+  .log-tag.success { color: var(--green); }
+  .log-tag.warn { color: var(--amber); }
+  .log-tag.error { color: var(--red); }
+
+  /* Bottom Status Strip */
+  .status-strip {
+    height: 32px;
+    flex-shrink: 0;
+    background: var(--bg-sidebar);
+    border-top: 1px solid var(--border);
+    padding: 0 16px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    font-size: 11.5px;
+  }
+
+  .strip-msg {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    color: var(--muted);
+  }
+</style>
+</head>
+<body>
+<div class="app-shell">
+  <!-- Custom Frameless Titlebar -->
+  <div class="titlebar" id="titlebar">
+    <div class="titlebar-left">
+      <div class="titlebar-dot"></div>
+      <span class="titlebar-title">Discord Quest Studio</span>
+      <span class="titlebar-ver" id="titlebar-ver">v4.0.0</span>
+    </div>
+    <div class="win-controls">
+      <button class="win-btn" onclick="ipc({cmd:'minimize'})" title="Minimize">
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 12h14"/></svg>
+      </button>
+      <button class="win-btn" onclick="ipc({cmd:'toggle_maximize'})" title="Maximize">
+        <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="4" width="16" height="16" rx="2"/></svg>
+      </button>
+      <button class="win-btn close" onclick="ipc({cmd:'close'})" title="Close">
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 6L6 18M6 6l12 12"/></svg>
+      </button>
+    </div>
+  </div>
+
+  <div class="workspace">
+    <!-- Left Sidebar -->
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-logo">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none">
+            <path d="M12 2L20.5 7V17L12 22L3.5 17V7L12 2Z" stroke="white" stroke-opacity="0.7" stroke-width="1.4"/>
+            <path d="M12 5L14.2 9.8L19 12L14.2 14.2L12 19L9.8 14.2L5 12L9.8 9.8L12 5Z" fill="white"/>
+          </svg>
+        </div>
+        <div>
+          <div class="brand-name">Quest Studio</div>
+          <div class="brand-sub" id="brand-sub">v4.0.0 • Rust Native</div>
+        </div>
+      </div>
+
+      <div class="profile-card" id="profile-card"></div>
+
+      <nav class="nav-list">
+        <button class="nav-btn active" id="nav-dashboard" onclick="setTab('dashboard')">
+          <span class="nav-left">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+            Dashboard
+          </span>
+          <span class="nav-badge" id="badge-eligible">0</span>
+        </button>
+        <button class="nav-btn" id="nav-settings" onclick="setTab('settings')">
+          <span class="nav-left">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/></svg>
+            Settings
+          </span>
+          <span class="nav-badge new" id="badge-update" style="display:none">NEW</span>
+        </button>
+        <button class="nav-btn" id="nav-logs" onclick="setTab('logs')">
+          <span class="nav-left">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 17l6-6-6-6M12 19h8"/></svg>
+            Activity Log
+          </span>
+          <span class="nav-badge" id="badge-logs">0</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-footer" id="sidebar-footer"></div>
+    </aside>
+
+    <!-- Main Content Column -->
+    <div class="main-col">
+      <header class="topbar">
+        <div>
+          <div class="topbar-title" id="topbar-title">Quest Dashboard</div>
+          <div class="topbar-sub" id="topbar-sub">Connecting...</div>
+        </div>
+        <div class="topbar-actions">
+          <button class="btn" id="btn-top-refresh" onclick="ipc({cmd:'refresh_quests'})">
+            <svg id="top-refresh-ico" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>
+            <span id="top-refresh-txt">Refresh</span>
+          </button>
+          <button class="btn" onclick="ipc({cmd:'rediscover'})">Switch / Re-Scan</button>
+        </div>
+      </header>
+
+      <main class="content" id="main-content"></main>
+
+      <footer class="status-strip">
+        <div class="strip-msg" id="strip-msg">Starting Quest Studio...</div>
+        <button class="btn btn-sm" onclick="setTab('logs')">Activity Log</button>
+      </footer>
+    </div>
+  </div>
+</div>
+
+<script>
+const THEMES = [
+  { name: "Midnight Violet", bgRoot: "#090712", bgSidebar: "#0e0a1c", bgPanel: "rgba(23,17,42,0.88)", bgCard: "rgba(30,23,54,0.92)", bgElev: "rgba(44,34,77,0.75)", border: "rgba(139,92,246,0.22)", borderStrong: "rgba(139,92,246,0.48)", accent: "#8b5cf6", accent2: "#ec4899", glow: "rgba(139,92,246,0.28)" },
+  { name: "Obsidian Blurple", bgRoot: "#090b12", bgSidebar: "#0d111c", bgPanel: "rgba(19,24,38,0.90)", bgCard: "rgba(25,31,49,0.94)", bgElev: "rgba(39,49,75,0.75)", border: "rgba(88,101,242,0.24)", borderStrong: "rgba(88,101,242,0.52)", accent: "#5865f2", accent2: "#38bdf8", glow: "rgba(88,101,242,0.26)" },
+  { name: "Emerald Cyber", bgRoot: "#060c0a", bgSidebar: "#0a1410", bgPanel: "rgba(15,28,23,0.90)", bgCard: "rgba(20,38,31,0.94)", bgElev: "rgba(33,61,51,0.75)", border: "rgba(16,185,129,0.24)", borderStrong: "rgba(16,185,129,0.50)", accent: "#10b981", accent2: "#2dd4bf", glow: "rgba(16,185,129,0.24)" },
+  { name: "Arctic Aurora", bgRoot: "#080e18", bgSidebar: "#0c1524", bgPanel: "rgba(18,28,44,0.90)", bgCard: "rgba(24,37,58,0.94)", bgElev: "rgba(41,60,92,0.75)", border: "rgba(59,130,246,0.25)", borderStrong: "rgba(56,189,248,0.50)", accent: "#3b82f6", accent2: "#06b6d4", glow: "rgba(59,130,246,0.26)" },
+  { name: "Crimson Phantom", bgRoot: "#11080d", bgSidebar: "#190b12", bgPanel: "rgba(33,16,24,0.90)", bgCard: "rgba(44,21,32,0.94)", bgElev: "rgba(74,35,54,0.75)", border: "rgba(244,63,94,0.25)", borderStrong: "rgba(244,63,94,0.52)", accent: "#f43f5e", accent2: "#fb923c", glow: "rgba(244,63,94,0.25)" },
+  { name: "Royal Gold", bgRoot: "#0f0b07", bgSidebar: "#17110b", bgPanel: "rgba(31,23,15,0.90)", bgCard: "rgba(41,30,20,0.94)", bgElev: "rgba(70,52,33,0.75)", border: "rgba(245,158,11,0.25)", borderStrong: "rgba(245,158,11,0.52)", accent: "#f59e0b", accent2: "#eab308", glow: "rgba(245,158,11,0.24)" }
+];
+
+let appState = null;
+let uiTab = "dashboard";
+let uiFilter = "active";
+let uiLayout = "grid";
+let searchQuery = "";
+let manualTokenDraft = "";
+let appliedTheme = -1;
+
+function ipc(payload) {
+  window.ipc.postMessage(JSON.stringify(payload));
+}
+
+// Drag & double-click custom titlebar
+document.getElementById("titlebar").addEventListener("mousedown", (e) => {
+  if (e.target.closest(".win-controls")) return;
+  if (e.button === 0) ipc({ cmd: "drag_window" });
+});
+document.getElementById("titlebar").addEventListener("dblclick", (e) => {
+  if (e.target.closest(".win-controls")) return;
+  ipc({ cmd: "toggle_maximize" });
+});
+
+function applyThemeVars(idx) {
+  if (appliedTheme === idx) return;
+  appliedTheme = idx;
+  const t = THEMES[idx] || THEMES[0];
+  const r = document.documentElement.style;
+  r.setProperty("--bg-root", t.bgRoot);
+  r.setProperty("--bg-sidebar", t.bgSidebar);
+  r.setProperty("--bg-panel", t.bgPanel);
+  r.setProperty("--bg-card", t.bgCard);
+  r.setProperty("--bg-elevated", t.bgElev);
+  r.setProperty("--border", t.border);
+  r.setProperty("--border-strong", t.borderStrong);
+  r.setProperty("--accent", t.accent);
+  r.setProperty("--accent2", t.accent2);
+  r.setProperty("--accent-glow", t.glow);
+}
+
+function esc(str) {
+  return String(str ?? "").replace(/[&<>"']/g, m => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }[m]));
+}
+
+function fmtDur(secs) {
+  const s = Math.max(0, Math.floor(secs || 0));
+  const m = Math.floor(s / 60);
+  const rem = s % 60;
+  return m > 0 ? `${m}m ${String(rem).padStart(2, "0")}s` : `${rem}s`;
+}
+
+function setTab(tab) {
+  uiTab = tab;
+  ["dashboard", "settings", "logs"].forEach(t => {
+    document.getElementById("nav-" + t).classList.toggle("active", t === tab);
+  });
+  render();
+}
+
+function setFilter(f) {
+  uiFilter = f;
+  render();
+}
+
+function setLayout(l) {
+  uiLayout = l;
+  render();
+}
+
+function toggleOption(key, val) {
+  if (!appState) return;
+  const opts = { ...appState.options, [key]: val };
+  ipc({ cmd: "update_options", options: opts });
+}
+
+function submitManualToken() {
+  const el = document.getElementById("manual-token-input");
+  const val = (el ? el.value : manualTokenDraft).trim();
+  if (!val) return;
+  manualTokenDraft = "";
+  ipc({ cmd: "manual_token", token: val });
+  setTab("dashboard");
+}
+
+window.__onState = function(nextState) {
+  appState = nextState;
+  applyThemeVars(appState.theme_idx || 0);
+  render();
+};
+
+function render() {
+  if (!appState) return;
+  const st = appState;
+
+  // Version labels
+  document.getElementById("titlebar-ver").textContent = "v" + st.app_version;
+  document.getElementById("brand-sub").textContent = `v${st.app_version} • Rust Native`;
+
+  // Refresh button state
+  const refBtn = document.getElementById("btn-top-refresh");
+  const refIco = document.getElementById("top-refresh-ico");
+  const refTxt = document.getElementById("top-refresh-txt");
+  refBtn.disabled = st.is_refreshing;
+  refIco.classList.toggle("spin", !!st.is_refreshing);
+  refTxt.textContent = st.is_refreshing ? "Refreshing..." : "Refresh";
+
+  // Badges
+  const eligibleCount = st.quests.filter(q => q.state === "ready" || q.state === "enrolled").length;
+  document.getElementById("badge-eligible").textContent = eligibleCount;
+  document.getElementById("badge-logs").textContent = st.logs.length;
+  document.getElementById("badge-update").style.display = st.update_status?.kind === "available" ? "inline-block" : "none";
+
+  // Topbar
+  const titles = { dashboard: "Quest Dashboard", settings: "Settings & Session", logs: "Activity Log" };
+  document.getElementById("topbar-title").textContent = titles[uiTab];
+  const srcPart = st.token_source ? ` • ${st.token_source}` : "";
+  document.getElementById("topbar-sub").textContent = `${st.status_detail}${srcPart} • Build #${st.build_number}`;
+
+  // Sidebar Profile Card
+  const connPill = st.connection === "connected"
+    ? `<span class="pill green"><span class="dot"></span>Connected</span>`
+    : st.connection === "error"
+      ? `<span class="pill red"><span class="dot"></span>Error</span>`
+      : st.connection === "needs_login"
+        ? `<span class="pill amber"><span class="dot"></span>Not Connected</span>`
+        : `<span class="pill amber"><span class="dot"></span>Connecting</span>`;
+  const gwPill = st.connection === "connected"
+    ? (st.gateway_connected ? `<span class="pill green">GW Live</span>` : `<span class="pill amber">REST</span>`)
+    : "";
+
+  const profileBody = st.user ? `
+    <div class="profile-row">
+      <div class="avatar-wrap">
+        <img class="avatar-img" src="${esc(st.user.avatar_url)}" alt="avatar"/>
+        <span class="avatar-ring"></span>
+      </div>
+      <div class="profile-meta">
+        <div class="profile-name">${esc(st.user.display_name)}</div>
+        <div class="profile-handle">@${esc(st.user.username)}</div>
+        <div class="profile-id">ID: ${esc(st.user.id)}</div>
+      </div>
+    </div>
+  ` : `<div style="font-size:12px;color:var(--muted);">${esc(st.status_detail)}</div>`;
+
+  document.getElementById("profile-card").innerHTML = `
+    <div class="status-pills">${connPill}${gwPill}</div>
+    ${profileBody}
+  `;
+
+  // Sidebar Footer
+  const footer = document.getElementById("sidebar-footer");
+  if (st.connection === "connected") {
+    const running = st.running_batch || st.active_count > 0;
+    footer.innerHTML = `
+      ${running
+        ? `<button class="btn btn-red btn-full" onclick="ipc({cmd:'stop_all'})">⏹ Stop All Quests</button>`
+        : `<button class="btn btn-primary btn-full" onclick="setTab('dashboard');ipc({cmd:'start_all'})">▶ Start All Quests</button>`
+      }
+      <button class="btn btn-full" ${st.is_refreshing ? "disabled" : ""} onclick="ipc({cmd:'refresh_quests'})">
+        <svg class="${st.is_refreshing ? "spin" : ""}" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>
+        ${st.is_refreshing ? "Refreshing..." : "Refresh Quests"}
+      </button>
+    `;
+  } else {
+    footer.innerHTML = `<button class="btn btn-primary btn-full" onclick="ipc({cmd:'rediscover'})">Re-Scan Session</button>`;
+  }
+
+  // Bottom Status Strip
+  const lastLog = st.logs[st.logs.length - 1];
+  document.getElementById("strip-msg").innerHTML = lastLog
+    ? `<span class="log-tag ${esc(lastLog.level)}">[${esc(lastLog.tag)}]</span> <span>${esc(lastLog.message)}</span>`
+    : `<span>Starting Quest Studio...</span>`;
+
+  // Main Content
+  const main = document.getElementById("main-content");
+  if (uiTab === "dashboard") {
+    if (st.connection === "needs_login") {
+      main.innerHTML = renderOnboarding(st);
+    } else {
+      main.innerHTML = renderDashboard(st);
+    }
+  } else if (uiTab === "settings") {
+    // Preserve token input focus/value if editing
+    const focused = document.activeElement && document.activeElement.id === "manual-token-input";
+    const prevVal = document.getElementById("manual-token-input")?.value;
+    if (prevVal !== undefined) manualTokenDraft = prevVal;
+    main.innerHTML = renderSettings(st);
+    if (focused) {
+      const inp = document.getElementById("manual-token-input");
+      if (inp) { inp.focus(); inp.setSelectionRange(inp.value.length, inp.value.length); }
+    }
+  } else {
+    main.innerHTML = renderLogs(st);
+    const box = document.getElementById("logs-panel");
+    if (box) box.scrollTop = box.scrollHeight;
+  }
+
+  // Re-restore search focus if typing
+  if (uiTab === "dashboard" && document.activeElement?.id !== "search-input" && window.__keepSearchFocus) {
+    const sInp = document.getElementById("search-input");
+    if (sInp) { sInp.focus(); sInp.setSelectionRange(sInp.value.length, sInp.value.length); }
+  }
+}
+
+function renderUpdateBanner(st) {
+  if (st.update_status?.kind !== "available") return "";
+  const u = st.update_status;
+  return `
+    <div class="update-banner">
+      <div style="display:flex;align-items:center;gap:10px;">
+        <span class="pill green">UPDATE</span>
+        <span style="font-weight:600;">New release <b>${esc(u.tag)}</b> is available on GitHub (current v${esc(st.app_version)}).</span>
+      </div>
+      <div style="display:flex;gap:8px;">
+        ${u.has_exe ? `<button class="btn btn-green btn-sm" onclick="ipc({cmd:'install_update'})">Update Now</button>` : ""}
+        <button class="btn btn-sm" onclick="ipc({cmd:'open_url',url:'${esc(u.html_url)}'})">Release Notes</button>
+      </div>
+    </div>
+  `;
+}
+
+function renderDashboard(st) {
+  const runningQuest = st.quests.find(q => q.is_running);
+  const eligible = st.quests.filter(q => q.state === "ready" || q.state === "enrolled").length;
+  const readyClaim = st.quests.filter(q => q.state === "completed").length;
+  const claimed = st.quests.filter(q => q.state === "claimed").length;
+  const expired = st.quests.filter(q => q.state === "expired").length;
+  const activeCountTab = st.quests.filter(q => ["running","ready","enrolled","interactive"].includes(q.state)).length;
+
+  const heroHtml = runningQuest ? (() => {
+    const rem = Math.max(0, runningQuest.seconds_needed - runningQuest.seconds_done);
+    return `
+      <div class="hero-card">
+        <div class="hero-top">
+          <div class="hero-badges">
+            <span class="pill accent"><span class="dot"></span>ACTIVE QUEST</span>
+            <span class="pill cyan">${esc(runningQuest.task_label)}</span>
+            ${st.active_count > 1 ? `<span class="pill pink">+${st.active_count - 1} concurrent</span>` : ""}
+          </div>
+          <div style="display:flex;gap:7px;">
+            <button class="btn btn-sm" onclick="ipc({cmd:'skip_quest',id:'${esc(runningQuest.id)}'})">Skip</button>
+            <button class="btn btn-red btn-sm" onclick="ipc({cmd:'stop_all'})">Stop</button>
+          </div>
+        </div>
+        <div>
+          <div class="hero-title">${esc(runningQuest.name)}</div>
+          <div style="font-size:12px;color:var(--muted);margin-top:2px;">Reward: <span style="color:var(--accent2);font-weight:600;">${esc(runningQuest.reward_name)}</span></div>
+        </div>
+        <div class="hero-progress-row">
+          <div class="progress-track">
+            <div class="progress-fill active" style="width:${runningQuest.progress_percent.toFixed(1)}%"></div>
+          </div>
+          <div style="font-weight:700;font-size:12.5px;font-variant-numeric:tabular-nums;white-space:nowrap;">
+            ${runningQuest.progress_percent.toFixed(1)}% • ${fmtDur(rem)} left
+          </div>
+        </div>
+      </div>
+    `;
+  })() : "";
+
+  const kpisHtml = `
+    <div class="kpi-grid">
+      <div class="kpi-card">
+        <div class="kpi-label">ELIGIBLE</div>
+        <div class="kpi-val" style="color:var(--accent)">${eligible}</div>
+        <div class="kpi-sub">Auto-completable</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">READY TO CLAIM</div>
+        <div class="kpi-val" style="color:var(--green)">${readyClaim}</div>
+        <div class="kpi-sub">Completed rewards</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">CLAIMED</div>
+        <div class="kpi-val" style="color:var(--cyan)">${claimed}</div>
+        <div class="kpi-sub">Collected rewards</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">ENGINE</div>
+        <div class="kpi-val" style="color:${st.active_count > 0 ? "var(--accent2)" : "var(--text)"}">${st.active_count > 0 ? "Running" : (st.connection === "connected" ? "Idle" : "Booting")}</div>
+        <div class="kpi-sub">${st.active_count > 0 ? st.active_count + " active" : (eligible > 0 ? "Ready to run" : "All caught up")}</div>
+      </div>
+    </div>
+  `;
+
+  const toolbarHtml = `
+    <div class="toolbar">
+      <div class="toolbar-row">
+        <div class="filter-tabs">
+          <button class="tab-chip ${uiFilter==='active'?'active':''}" onclick="setFilter('active')">Active & Ready (${activeCountTab})</button>
+          <button class="tab-chip ${uiFilter==='completed'?'active':''}" onclick="setFilter('completed')">Ready to Claim (${readyClaim})</button>
+          <button class="tab-chip ${uiFilter==='claimed'?'active':''}" onclick="setFilter('claimed')">Claimed (${claimed})</button>
+          <button class="tab-chip ${uiFilter==='expired'?'active':''}" onclick="setFilter('expired')">Expired (${expired})</button>
+          <button class="tab-chip ${uiFilter==='all'?'active':''}" onclick="setFilter('all')">All (${st.quests.length})</button>
+        </div>
+        <div class="search-group">
+          <input id="search-input" class="input" type="text" placeholder="Search quests..." value="${esc(searchQuery)}"
+            onfocus="window.__keepSearchFocus=true" onblur="window.__keepSearchFocus=false"
+            oninput="searchQuery=this.value;render();" style="width:170px;" />
+          <button class="tab-chip ${uiLayout==='grid'?'active':''}" onclick="setLayout('grid')">Grid</button>
+          <button class="tab-chip ${uiLayout==='list'?'active':''}" onclick="setLayout('list')">List</button>
+        </div>
+      </div>
+      <div class="toggles-row">
+        <div class="inline-checks">
+          <label class="check-label"><input type="checkbox" ${st.options.auto_enroll?'checked':''} onchange="toggleOption('auto_enroll', this.checked)"/> Auto-Enroll new quests</label>
+          <label class="check-label"><input type="checkbox" ${st.options.concurrent_mode?'checked':''} onchange="toggleOption('concurrent_mode', this.checked)"/> Concurrent mode</label>
+          <label class="check-label"><input type="checkbox" ${st.options.auto_claim?'checked':''} onchange="toggleOption('auto_claim', this.checked)"/> Auto-Claim rewards</label>
+        </div>
+        ${readyClaim > 0 ? `<button class="btn btn-green btn-sm" onclick="ipc({cmd:'claim_all_ready'})">Claim All Ready (${readyClaim})</button>` : ""}
+      </div>
+    </div>
+  `;
+
+  const qLower = searchQuery.trim().toLowerCase();
+  const filtered = st.quests.filter(q => {
+    const matchTab =
+      uiFilter === "all" ? true :
+      uiFilter === "active" ? ["running","ready","enrolled","interactive"].includes(q.state) :
+      uiFilter === "completed" ? q.state === "completed" :
+      uiFilter === "claimed" ? q.state === "claimed" :
+      q.state === "expired";
+    if (!matchTab) return false;
+    if (!qLower) return true;
+    return q.name.toLowerCase().includes(qLower) ||
+      q.application_name.toLowerCase().includes(qLower) ||
+      q.reward_name.toLowerCase().includes(qLower) ||
+      q.task_label.toLowerCase().includes(qLower);
+  });
+
+  let bodyHtml = "";
+  if (filtered.length === 0) {
+    const emptyMsg = st.connection === "connecting"
+      ? "Connecting to Discord Desktop & fetching quests..."
+      : st.quests.length === 0
+        ? "No Discord Quests found on this account."
+        : "No quests match this filter.";
+    bodyHtml = `<div class="empty-box"><div style="color:var(--muted);font-size:14px;">${esc(emptyMsg)}</div></div>`;
+  } else {
+    bodyHtml = `<div class="quests-grid ${uiLayout === 'list' ? 'list' : ''}">` + filtered.map(q => {
+      const statePill =
+        q.is_running ? `<span class="pill accent">RUNNING</span>` :
+        q.state === "claimed" ? `<span class="pill">CLAIMED</span>` :
+        q.state === "completed" ? `<span class="pill green">COMPLETED</span>` :
+        q.state === "enrolled" ? `<span class="pill cyan">ENROLLED</span>` :
+        q.state === "ready" ? `<span class="pill green">READY</span>` :
+        q.state === "interactive" ? `<span class="pill amber">INTERACTIVE</span>` :
+        q.state === "expired" ? `<span class="pill red">EXPIRED</span>` :
+        `<span class="pill red">UNSUPPORTED</span>`;
+
+      const rem = Math.max(0, q.seconds_needed - q.seconds_done);
+      const statsText = (q.state === "completed" || q.state === "claimed")
+        ? (q.interactive ? `100% • ${q.seconds_needed}/${q.seconds_needed} steps` : `100% • ${q.seconds_needed}/${q.seconds_needed}s`)
+        : q.interactive
+          ? `${Math.round(q.progress_percent)}% • ${q.seconds_done}/${q.seconds_needed} steps`
+          : `${Math.round(q.progress_percent)}% • ${q.seconds_done}/${q.seconds_needed}s • ${fmtDur(rem)} left`;
+
+      let actionBtn = "";
+      if (q.is_running) {
+        actionBtn = `<button class="btn btn-sm" onclick="ipc({cmd:'skip_quest',id:'${esc(q.id)}'})">Skip</button>`;
+      } else if (q.state === "completed") {
+        actionBtn = q.manual_claim_required
+          ? `<button class="btn btn-amber btn-sm" onclick="ipc({cmd:'open_url',url:'discord://-/quest-home'})">Claim in Discord</button>`
+          : `<button class="btn btn-green btn-sm" onclick="ipc({cmd:'claim_quest',id:'${esc(q.id)}'})">Claim Reward</button>`;
+      } else if (q.auto_completable && !q.expired && q.state !== "claimed" && !st.running_batch) {
+        actionBtn = `<button class="btn btn-primary btn-sm" onclick="ipc({cmd:'start_single',id:'${esc(q.id)}'})">▶ Run Quest</button>`;
+      }
+
+      const doneBar = q.state === "completed" || q.state === "claimed";
+      return `
+        <div class="quest-card ${q.is_running ? 'running' : ''}">
+          <div class="quest-header">
+            <div class="quest-title-wrap">
+              <div class="quest-title" title="${esc(q.name)}">${esc(q.name)}</div>
+              ${q.application_name && q.application_name !== q.name ? `<div class="quest-app">${esc(q.application_name)}</div>` : ""}
+            </div>
+            ${statePill}
+          </div>
+          <div class="quest-chips">
+            <span class="pill cyan">${esc(q.task_label)}</span>
+            <span class="pill pink">${esc(q.reward_name)}</span>
+            ${q.expires_at ? `<span class="pill">Exp ${esc(q.expires_at)}</span>` : ""}
+          </div>
+          <div class="progress-track sm">
+            <div class="progress-fill ${doneBar ? 'done' : ''} ${q.is_running ? 'active' : ''}" style="width:${q.progress_percent.toFixed(1)}%"></div>
+          </div>
+          <div class="quest-footer">
+            <div class="quest-stats">${esc(statsText)}</div>
+            ${actionBtn}
+          </div>
+        </div>
+      `;
+    }).join("") + `</div>`;
+  }
+
+  return `${renderUpdateBanner(st)}${heroHtml}${kpisHtml}${toolbarHtml}${bodyHtml}`;
+}
+
+function renderOnboarding(st) {
+  const notes = (st.discovery_notes || []).map(n => `<div>• ${esc(n)}</div>`).join("");
+  return `
+    <div class="empty-box">
+      <div style="font-size:19px;font-weight:700;">Discord Session Not Found</div>
+      <div style="color:var(--muted);line-height:1.5;">
+        No logged-in Discord Desktop token was detected in LevelDB. Sign in to Discord Desktop and retry auto-discovery, or paste a token inside Settings.
+      </div>
+      ${notes ? `<div class="notes-box">${notes}</div>` : ""}
+      <div style="display:flex;gap:10px;margin-top:6px;">
+        <button class="btn btn-primary" onclick="ipc({cmd:'rediscover'})">Retry Auto-Discovery</button>
+        <button class="btn" onclick="setTab('settings')">Open Settings (Manual Token)</button>
+      </div>
+    </div>
+  `;
+}
+
+function renderSettings(st) {
+  const themeCards = THEMES.map((t, i) => `
+    <button class="theme-card ${st.theme_idx === i ? 'selected' : ''}" onclick="ipc({cmd:'set_theme',index:${i}})">
+      <span class="swatch" style="background:linear-gradient(135deg,${t.accent},${t.accent2});"></span>
+      <span>${esc(t.name)}</span>
+    </button>
+  `).join("");
+
+  const u = st.update_status || { kind: "idle" };
+  let updMsg = "Click 'Check for Updates' to check GitHub for newer releases.";
+  let updColor = "var(--muted)";
+  if (u.kind === "checking") { updMsg = "Checking GitHub Releases..."; updColor = "var(--cyan)"; }
+  else if (u.kind === "up_to_date") { updMsg = `Up to date (v${u.version}).`; updColor = "var(--green)"; }
+  else if (u.kind === "available") { updMsg = `New release available: ${u.tag} (current v${st.app_version})!`; updColor = "var(--green)"; }
+  else if (u.kind === "downloading") { updMsg = `Downloading ${u.tag}...`; updColor = "var(--cyan)"; }
+  else if (u.kind === "ready_to_restart") { updMsg = "Update downloaded; applying and restarting..."; updColor = "var(--green)"; }
+  else if (u.kind === "error") { updMsg = `Update check error: ${u.message}`; updColor = "var(--amber)"; }
+
+  return `
+    <div class="settings-card">
+      <div>
+        <div class="settings-title">Studio Theme</div>
+        <div class="settings-sub">Switch visual palette instantaneously across the entire application.</div>
+      </div>
+      <div class="themes-grid">${themeCards}</div>
+    </div>
+
+    <div class="settings-card">
+      <div>
+        <div class="settings-title">Discord Account & Encrypted Session</div>
+        <div class="settings-sub">Uses Windows DPAPI + LevelDB extraction without restarting Discord.</div>
+      </div>
+      <div style="font-size:12.5px;line-height:1.6;">
+        ${st.user ? `<div>Signed in as: <b style="color:var(--green)">${esc(st.user.display_name)} (@${esc(st.user.username)})</b> • ID ${esc(st.user.id)}</div>` : `<div style="color:var(--amber)">Not signed in yet.</div>`}
+        ${st.token_source ? `<div style="color:var(--muted)">Token source: ${esc(st.token_source)}</div>` : ""}
+        <div style="color:var(--muted)">Encrypted session.json: <code>${esc(st.session_path_hint)}</code></div>
+        ${st.devtools_notes?.length ? `<div style="color:var(--cyan)">DevTools settings.json enabled: ${esc(st.devtools_notes.join(", "))}</div>` : ""}
+      </div>
+      <div>
+        <button class="btn btn-primary" onclick="ipc({cmd:'rediscover'})">Re-Scan Discord Desktop (LevelDB + DPAPI)</button>
+      </div>
+      <div style="border-top:1px solid rgba(255,255,255,0.06);padding-top:10px;">
+        <div style="font-weight:600;margin-bottom:6px;">Manual Token Backup (if Discord Desktop is not installed)</div>
+        <div style="display:flex;gap:8px;">
+          <input id="manual-token-input" class="input" type="password" value="${esc(manualTokenDraft)}" placeholder="Paste Discord user token..."
+            onkeydown="if(event.key==='Enter')submitManualToken()" style="flex:1;max-width:420px;" />
+          <button class="btn btn-green" onclick="submitManualToken()">Save & Connect</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="settings-card">
+      <div>
+        <div class="settings-title">Quest Automation Preferences</div>
+        <div class="settings-sub">Persisted automatically across restarts.</div>
+      </div>
+      <div class="setting-row">
+        <div>
+          <div style="font-weight:600;">Auto-Enroll New Quests</div>
+          <div style="font-size:11.5px;color:var(--muted);">Automatically accept eligible quests before running them.</div>
+        </div>
+        <label class="switch"><input type="checkbox" ${st.options.auto_enroll?'checked':''} onchange="toggleOption('auto_enroll',this.checked)"><span class="slider"></span></label>
+      </div>
+      <div class="setting-row">
+        <div>
+          <div style="font-weight:600;">Concurrent Mode</div>
+          <div style="font-size:11.5px;color:var(--muted);">Run eligible quests in parallel instead of sequentially.</div>
+        </div>
+        <label class="switch"><input type="checkbox" ${st.options.concurrent_mode?'checked':''} onchange="toggleOption('concurrent_mode',this.checked)"><span class="slider"></span></label>
+      </div>
+      <div class="setting-row">
+        <div>
+          <div style="font-weight:600;">Auto-Claim Rewards</div>
+          <div style="font-size:11.5px;color:var(--muted);">Automatically claim completed rewards when supported by Discord.</div>
+        </div>
+        <label class="switch"><input type="checkbox" ${st.options.auto_claim?'checked':''} onchange="toggleOption('auto_claim',this.checked)"><span class="slider"></span></label>
+      </div>
+      <div class="setting-row">
+        <div>
+          <div style="font-weight:600;">Auto-Start on Launch</div>
+          <div style="font-size:11.5px;color:var(--muted);">Start completing eligible quests as soon as the app connects.</div>
+        </div>
+        <label class="switch"><input type="checkbox" ${st.options.auto_start?'checked':''} onchange="toggleOption('auto_start',this.checked)"><span class="slider"></span></label>
+      </div>
+    </div>
+
+    <div class="settings-card">
+      <div>
+        <div class="settings-title">Application Updates (GitHub Releases)</div>
+        <div class="settings-sub">Installed version: v${esc(st.app_version)}</div>
+      </div>
+      <div style="font-size:12.5px;color:${updColor};font-weight:600;">${esc(updMsg)}</div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;">
+        <button class="btn" ${u.kind==='checking'||u.kind==='downloading'?'disabled':''} onclick="ipc({cmd:'check_updates'})">Check for Updates</button>
+        ${u.kind==='available' && u.has_exe ? `<button class="btn btn-green" onclick="ipc({cmd:'install_update'})">Download & Update</button>` : ""}
+        <button class="btn" onclick="ipc({cmd:'open_url',url:'${esc(u.kind==='available'?u.html_url:'https://github.com/thenudasahas2008/DiscordAllQuestCompleter/releases/latest')}'})">Open GitHub Releases</button>
+      </div>
+    </div>
+  `;
+}
+
+function renderLogs(st) {
+  const rows = st.logs.length === 0
+    ? `<div style="color:var(--muted)">No activity logs yet.</div>`
+    : st.logs.map(l => `
+      <div class="log-line">
+        <span class="log-ts">${esc(l.timestamp)}</span>
+        <span class="log-tag ${esc(l.level)}">[${esc(l.tag)}]</span>
+        <span>${esc(l.message)}</span>
+      </div>
+    `).join("");
+
+  return `
+    <div style="display:flex;justify-content:space-between;align-items:center;">
+      <div style="font-size:12.5px;color:var(--muted);">Live REST API, Gateway, and quest runner events</div>
+      <button class="btn btn-sm" onclick="ipc({cmd:'clear_logs'})">Clear Logs</button>
+    </div>
+    <div class="logs-panel" id="logs-panel">${rows}</div>
+  `;
+}
+</script>
+</body>
+</html>
